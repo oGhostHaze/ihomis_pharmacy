@@ -20,18 +20,18 @@
 
 <div class="mx-auto max-w-screen-2xl">
     <div class="flex flex-col px-2 py-5 overflow-auto">
-        <div class="flex justify-between my-2">
+        <div class="flex flex-wrap justify-between gap-2 my-2">
             <div class="flex justify-between space-x-2">
                 <div class="ml-2">
-                    <button onclick="ExportToExcel('xlsx')" class="btn btn-sm btn-info"><i
+                    <button onclick="ExportToExcel('xlsx')" @if ($errors->any()) disabled @endif wire:loading.attr="disabled" class="btn btn-sm btn-info"><i
                             class="las la-lg la-file-excel"></i> Export</button>
                 </div>
                 <div class="ml-2">
-                    <button onclick="printMe()" class="btn btn-sm btn-primary"><i class="las la-lg la-print"></i>
+                    <button onclick="printMe()" @if ($errors->any()) disabled @endif wire:loading.attr="disabled" class="btn btn-sm btn-primary"><i class="las la-lg la-print"></i>
                         Print</button>
                 </div>
             </div>
-            <div class="flex justify-end">
+            <div class="flex flex-wrap justify-end gap-y-2">
                 <div class="ml-2">
                     <div class="form-control">
                         <label class="input-group">
@@ -79,16 +79,28 @@
                 <div class="ml-2">
                     <div class="form-control">
                         <label class="input-group">
-                            <span>Date</span>
-                            <input type="date" class="w-full input input-sm input-bordered"
-                                wire:model.lazy="date_from" />
+                            <span>From</span>
+                            <input type="datetime-local" step="60" required class="w-full input input-sm input-bordered"
+                                wire:model.lazy="date_from" aria-label="From date and time" />
                         </label>
+                        @error('date_from') <p class="mt-1 text-sm text-error" role="alert">{{ $message }}</p> @enderror
+                    </div>
+                </div>
+                <div class="ml-2">
+                    <div class="form-control">
+                        <label class="input-group">
+                            <span>To</span>
+                            <input type="datetime-local" step="60" required class="w-full input input-sm input-bordered"
+                                wire:model.lazy="date_to" min="{{ $date_from }}" aria-label="To date and time" />
+                        </label>
+                        @error('date_to') <p class="mt-1 text-sm text-error" role="alert">{{ $message }}</p> @enderror
                     </div>
                 </div>
             </div>
         </div>
         <div id="print" class="w-full p-3 bg-white">
             <table class="table w-full table-xs table-compact" id="table">
+                <caption class="mb-2 text-sm text-left">Consumption Summary: {{ $rangeLabel ?: 'Choose a valid date and time range' }}</caption>
                 <thead class="font-bold text-center bg-gray-100">
                     <tr>
                         <td class="text-sm text-right uppercase">#</td>

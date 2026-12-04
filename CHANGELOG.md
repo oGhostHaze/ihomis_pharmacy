@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-04
+
+### Improvements
+
+- Consumption Summary now supports From/To date and time filters, validates the range, and includes it in print and Excel output.
+
 ## 2026-12-03
 
 ### Errors and fixes
