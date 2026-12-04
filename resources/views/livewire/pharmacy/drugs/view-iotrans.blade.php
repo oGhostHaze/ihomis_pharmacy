@@ -133,7 +133,7 @@
                                     QTY: {{ $charge['avail'] }}]</option>
                             @endif
                         @empty
-                            <option disabled selected>No available stock in warehouse</option>
+                            <option disabled selected>No unexpired stock available at the issuing location</option>
                         @endforelse
                     </select>
                     @error('chrgcode')

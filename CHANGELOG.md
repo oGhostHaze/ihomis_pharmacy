@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-03
+
+### Errors and fixes
+
+- ER encounters now support Take Home / MGH dispensing with billing status 02 or 03, recording medicines under Walk-In while retaining the original ER encounter link.
+
+- IO Trans Updated At now shows the actual date and time, including seconds, instead of relative elapsed time.
+
 ## 2026-10-21
 
 ### Improvements

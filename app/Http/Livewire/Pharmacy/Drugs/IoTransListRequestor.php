@@ -165,10 +165,11 @@ class IoTransListRequestor extends Component
     {
         $this->selected_request = $txn;
         $this->issue_qty = $txn->requested_qty;
+        $this->chrgcode = '';
         $this->available_drugs = DrugStock::with('charge')->with('drug')
             ->select('chrgcode', DB::raw('SUM(stock_bal) as "avail"'))
             ->where('loc_code', $txn->request_from)->where('stock_bal', '>', '0')
-            ->where('exp_date', '>', now())
+            ->where('exp_date', '>', date('Y-m-d'))
             ->where('dmdcomb', $txn->dmdcomb)
             ->where('dmdctr', $txn->dmdctr)
             ->groupBy('chrgcode')

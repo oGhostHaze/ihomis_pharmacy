@@ -164,16 +164,18 @@ class IoTransList extends Component
     {
         $this->selected_request = $txn;
         $this->issue_qty = $txn->requested_qty;
-        $this->available_drugs = DB::select("
-                SELECT charge.chrgcode, charge.chrgdesc, SUM(pdsl.stock_bal) avail FROM pharm_drug_stocks pdsl
-                INNER JOIN hcharge charge ON pdsl.chrgcode = charge.chrgcode
-                WHERE pdsl.dmdcomb = '" . $txn->dmdcomb . "'
-                    AND pdsl.dmdctr = '" . $txn->dmdctr . "'
-                    AND pdsl.loc_code = '" . $txn->request_from . "'
+        $this->chrgcode = '';
+        $this->available_drugs = DB::connection('hospital')->select("
+                SELECT charge.chrgcode, charge.chrgdesc, SUM(pdsl.stock_bal) avail
+                FROM hospital.dbo.pharm_drug_stocks pdsl
+                INNER JOIN hospital.dbo.hcharge charge ON pdsl.chrgcode = charge.chrgcode
+                WHERE pdsl.dmdcomb = ?
+                    AND pdsl.dmdctr = ?
+                    AND pdsl.loc_code = ?
                     AND pdsl.stock_bal > 0
-                    AND pdsl.exp_date > '" . now() . "'
+                    AND pdsl.exp_date > ?
                 GROUP BY charge.chrgcode, charge.chrgdesc
-            ");
+            ", [$txn->dmdcomb, $txn->dmdctr, $txn->request_from, date('Y-m-d')]);
         $this->issueModal = true;
         // $this->dispatchBrowserEvent('toggleIssue');
     }

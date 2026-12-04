@@ -263,7 +263,7 @@ class EncounterTransactionView extends Component
 
     protected function shouldUseWalkInLinkedProcess($enccode, $toecode, $billstat)
     {
-        if (!in_array($toecode, ['ADM', 'OPDAD', 'ERADM'])) {
+        if (!in_array($toecode, ['ADM', 'OPDAD', 'ERADM', 'ER'])) {
             return false;
         }
 
