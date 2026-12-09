@@ -415,7 +415,7 @@ class EncounterTransactionView extends Component
 
     public function issue_order($bnb = null)
     {
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($bnb) {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders($this->selected_items, function () use ($bnb) {
             return $this->perform_issue_order($bnb);
         });
     }
@@ -445,8 +445,10 @@ class EncounterTransactionView extends Component
         $enccode = str_replace('--', ' ', Crypt::decrypt($this->enccode));
         $cnt = 0;
 
-        $selected_items = implode(',', $this->selected_items);
-        $rxos = collect(DB::connection('hospital')->select("SELECT * FROM hrxo WHERE docointkey IN (" . $selected_items . ") AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)"))->all();
+        $rxos = $orders->filter(function ($order) {
+            return $order->estatus === 'P' || $order->orderfrom === 'DRUMK' || (float) $order->pchrgup === 0.0;
+        })->all();
+        if (count($rxos) !== count($keys)) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are not ready to issue. Refresh the orders.']);
 
         $udddsService = app(UdddsService::class);
 
@@ -495,13 +497,14 @@ class EncounterTransactionView extends Component
                 "SELECT pharm_drug_stocks.*, hdmhdrprice.dmduprice
                     FROM pharm_drug_stocks
                     JOIN hdmhdrprice ON pharm_drug_stocks.dmdprdte = hdmhdrprice.dmdprdte
-                WHERE pharm_drug_stocks.dmdcomb = '" . $rxo->dmdcomb . "'
-                    AND pharm_drug_stocks.dmdctr = '" . $rxo->dmdctr . "'
-                    AND pharm_drug_stocks.chrgcode = '" . $rxo->orderfrom . "'
-                    AND pharm_drug_stocks.loc_code = '" . session('pharm_location_id') . "'
-                    AND pharm_drug_stocks.exp_date > '" . date('Y-m-d') . "'
+                WHERE pharm_drug_stocks.dmdcomb = ?
+                    AND pharm_drug_stocks.dmdctr = ?
+                    AND pharm_drug_stocks.chrgcode = ?
+                    AND pharm_drug_stocks.loc_code = ?
+                    AND pharm_drug_stocks.exp_date > ?
                     AND pharm_drug_stocks.stock_bal > 0
-                ORDER BY pharm_drug_stocks.exp_date ASC"
+                ORDER BY pharm_drug_stocks.exp_date ASC, pharm_drug_stocks.id ASC",
+                [$rxo->dmdcomb, $rxo->dmdctr, $rxo->orderfrom, session('pharm_location_id'), date('Y-m-d')]
             );
             if ($stocks) {
                 $total_deduct = $rxo->pchrgqty;
@@ -528,11 +531,10 @@ class EncounterTransactionView extends Component
                                 $stock_bal = $stock->stock_bal - $total_deduct;
                                 $total_deduct = 0;
                             }
-                            $cnt = DB::connection('hospital')->update(
-                                "UPDATE hospital.dbo.pharm_drug_stocks SET stock_bal = '" . $stock_bal . "' WHERE id = '" . $stock->id . "'"
-                            );
+                            $cnt = app(\App\Services\Pharmacy\InventoryMutation::class)->deductStock($stock->id, $trans_qty);
                         } else {
                             $total_deduct = 0;
+                            $cnt = 1;
                         }
                         $drug_concat = '';
                         $drug_concat = implode("", explode('_', $stock->drug_concat));
@@ -540,19 +542,22 @@ class EncounterTransactionView extends Component
                         $this->log_stock_issue($stock->id, $docointkey, $dmdcomb, $dmdctr, $loc_code, $chrgcode, $stock->exp_date, $trans_qty, $unit_price, $pcchrgamt, session('user_id'), $rxo->hpercode, $rxo->enccode, $this->toecode, $pcchrgcod, $tag, $rxo->ris, $stock->dmdprdte, $stock->retail_price, $drug_concat, date('Y-m-d'), now(), session('active_consumption'), $stock->dmduprice);
                     }
                 }
+                if ($total_deduct > 0) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
+                }
                 if ($cnt == 1) {
                     $postedAt = now();
                     $cnt = DB::connection('hospital')->update(
                         "UPDATE hospital.dbo.hrxo SET estatus = 'S', qtyissued = ?, tx_type = ?, dodtepost = ?, dotmepost = ?, deptcode = ?
-                         WHERE docointkey = ? AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
+                         WHERE docointkey = ? AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
                         [$rxo->pchrgqty, $tag, $postedAt, $postedAt, (string) $this->deptcode, $rxo->docointkey]
                     );
+                    if ($cnt !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'The order changed. Nothing was issued; refresh the orders.']);
                     $this->log_hrxoissue($rxo->docointkey, $rxo->enccode, $rxo->hpercode, $rxo->dmdcomb, $rxo->dmdctr, $rxo->pchrgqty, session('employeeid'), $rxo->orderfrom, $rxo->pcchrgcod, $rxo->pchrgup, $rxo->ris, $rxo->prescription_data_id, now(), $rxo->dmdprdte);
                     $this->fillEmptyRemarksFromPrescription($rxo->docointkey, $rxo->prescription_data_id, $rxo->remarks ?? null);
                 }
             } else {
-                $insuf = Drug::select('drug_concat')->where('dmdcomb', $rxo->dmdcomb)->where('dmdctr', $rxo->dmdctr)->first();
-                return $this->alert('error', 'Insufficient Stock Balance. ' . $insuf->drug_concat);
+                throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
             }
         }
 

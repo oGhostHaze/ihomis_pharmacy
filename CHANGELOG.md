@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09
+
+### Errors and fixes
+
+- Normal dispensing and standard UDDDS issuance now coordinate selected orders and medicines instead of excluding every other issuer. Stock deductions reject insufficient balances, and failed attempts roll back. Legacy inventory operations retain exclusive access for summary safety.
+
 ## 2026-12-04
 
 ### Improvements

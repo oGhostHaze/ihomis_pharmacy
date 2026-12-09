@@ -898,14 +898,19 @@ class UdddsService
         if ($problem = $this->validateProcessingSchedule($docointkeys)) {
             return ['ok' => false, 'message' => $problem, 'pcchrgcods' => []];
         }
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($docointkeys, $locationId, $actor, $fallbacks, $replacements) {
+        $inventory = app(InventoryMutation::class);
+        // Alternate-fund/replacement planning still uses the legacy exclusive gate.
+        $runner = array_filter($fallbacks) || array_filter($replacements) ? 'run' : 'runForOrders';
+        $arguments = $runner === 'runForOrders' ? [$docointkeys] : [];
+        $arguments[] = function () use ($docointkeys, $locationId, $actor, $fallbacks, $replacements) {
             return $this->perform_chargeAndIssue($docointkeys, $locationId, $actor, $fallbacks, $replacements);
-        });
+        };
+        return $inventory->$runner(...$arguments);
     }
 
     private function perform_chargeAndIssue(array $docointkeys, $locationId, array $actor, array $fallbacks = [], array $replacements = [])
     {
-        $docointkeys = array_values(array_filter($docointkeys));
+        $docointkeys = array_values(array_unique(array_filter($docointkeys)));
 
         if (empty($docointkeys)) {
             return ['ok' => false, 'message' => 'No UDDDS items selected.', 'pcchrgcods' => []];
@@ -922,17 +927,17 @@ class UdddsService
         $placeholders = implode(',', array_fill(0, count($docointkeys), '?'));
         $items = DB::connection('hospital')->select(
             "SELECT hrxo.*, hdmhdr.drug_concat
-             FROM hospital.dbo.hrxo
+             FROM hospital.dbo.hrxo WITH (UPDLOCK, ROWLOCK)
              INNER JOIN hospital.dbo.hdmhdr ON hdmhdr.dmdcomb = hrxo.dmdcomb AND hdmhdr.dmdctr = hrxo.dmdctr
              INNER JOIN hospital.dbo.henctr enctr ON enctr.enccode = hrxo.enccode AND enctr.toecode = 'ADM'
              WHERE hrxo.docointkey IN ({$placeholders})
                 AND hrxo.is_uddds = 1
-                AND (hrxo.estatus = 'U' OR (hrxo.estatus = 'P' AND (hrxo.qtyissued IS NULL OR hrxo.qtyissued = 0)))",
+                AND hrxo.estatus IN ('U', 'P') AND (hrxo.qtyissued IS NULL OR hrxo.qtyissued = 0)",
             $docointkeys
         );
 
-        if (!$items) {
-            return ['ok' => false, 'message' => 'No billable UDDDS items found.', 'pcchrgcods' => []];
+        if (count($items) !== count($docointkeys)) {
+            return ['ok' => false, 'message' => 'Some selected orders changed or are already issued. Refresh the queue.', 'pcchrgcods' => []];
         }
 
         app(\App\Services\Pharmacy\InventoryMutation::class)->reserveStock($items, $locationId);
@@ -1098,7 +1103,7 @@ class UdddsService
                         $line->dotmepost = now();
                         $line->save();
                         $stockRemaining[$stock->id] -= $qty;
-                        DB::connection('hospital')->table('hospital.dbo.pharm_drug_stocks')->where('id', $stock->id)->update(['stock_bal' => $stockRemaining[$stock->id]]);
+                        app(InventoryMutation::class)->deductStock($stock->id, $qty);
                         $stock->retail_price = (float) $stock->fund_unit_price;
                         $this->logStockIssue($stock, $line, $qty, $line->tx_type ?: 'service', $actor, $locationId);
                         if ($line->prescription_data_id) {
@@ -1195,7 +1200,7 @@ class UdddsService
         );
 
         if (!$stocks) {
-            return ['ok' => false, 'message' => 'Insufficient Stock Balance. ' . ($rxo->drug_concat ?? '')];
+            throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
         }
 
         $totalDeduct = (float) $rxo->pchrgqty;
@@ -1217,23 +1222,24 @@ class UdddsService
                 $totalDeduct = 0;
             }
 
-            DB::connection('hospital')->update("UPDATE hospital.dbo.pharm_drug_stocks SET stock_bal = ? WHERE id = ?", [$stockBal, $stock->id]);
+            app(InventoryMutation::class)->deductStock($stock->id, $transQty);
             $updated = true;
 
             $this->logStockIssue($stock, $rxo, $transQty, $tag, $actor, $locationId);
         }
 
         if ($totalDeduct > 0) {
-            return ['ok' => false, 'message' => 'Insufficient Stock Balance. ' . ($rxo->drug_concat ?? '')];
+            throw \Illuminate\Validation\ValidationException::withMessages(['stock' => 'Insufficient stock. Nothing was issued; refresh the orders.']);
         }
 
         if ($updated) {
-            DB::connection('hospital')->update(
+            $changed = DB::connection('hospital')->update(
                 "UPDATE hospital.dbo.hrxo
                     SET estatus = 'S', qtyissued = ?, dodtepost = ?, dotmepost = ?
-                    WHERE docointkey = ? AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
+                    WHERE docointkey = ? AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
                 [$rxo->pchrgqty, now(), now(), $rxo->docointkey]
             );
+            if ($changed !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'The order changed. Nothing was issued; refresh the orders.']);
 
             if ($rxo->prescription_data_id) {
                 PrescriptionDataIssued::on('hospital')->create([
