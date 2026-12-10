@@ -4,6 +4,10 @@
 
 ### Errors and fixes
 
+- Fixed adding ordinary or prescribed items resetting dispensing ownership to blocked. All broad dispensing form resets now retain patient/encounter, ownership and linked-queue context while clearing form inputs. Ownership initialization stays quiet until access checks finish.
+
+- Removed explicit order-row locks from ownership-protected dispensing issuance, returns and UDDDS processing. Stock safeguards remain. Unchanged ownership heartbeat and automatic recovery checks do not redraw the dispensing page.
+
 - Replaced placeholder mobile navigation with the real permission-controlled pharmacy menus, active links and account actions. Added a scrollable touch-friendly drawer with keyboard closing and focus handling.
 
 - Dispensing now resolves same-login stale access quietly instead of immediately showing a blocking modal. Detached pages no longer count as live tabs; automatic recovery checks server-known ownership when browser IDs are stale. Unchanged heartbeats no longer redraw the dispensing page.

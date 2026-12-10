@@ -5,8 +5,9 @@ window.dispensingOwnership = function (element, wire) {
         channel: null, timer: null, waiting: null, leaveHandler: null, restoreHandler: null,
         busy: false, alive: false, request: '', cursor: 0, disposed: false,
         conflictVisible: false,
+        accessReady: false,
         init() {
-            if (typeof BroadcastChannel === 'undefined') return;
+            if (typeof BroadcastChannel === 'undefined') { this.accessReady = true; return; }
             try {
                 this.channel = new BroadcastChannel('pdims-dispensing:' + element.dataset.claimPresence);
                 this.channel.onmessage = ({ data }) => {
@@ -17,6 +18,7 @@ window.dispensingOwnership = function (element, wire) {
                     } else if (data.type === 'alive' && data.request === this.request) {
                         if (data.component === element.dataset.claimComponent) return;
                         this.alive = true;
+                        this.accessReady = true;
                         this.conflictVisible = true;
                     } else if (data.type === 'leaving') {
                         this.check();
@@ -32,7 +34,7 @@ window.dispensingOwnership = function (element, wire) {
                 }
                 this.timer = setInterval(() => this.check(), 5000);
                 this.check();
-            } catch (error) { this.stop(); }
+            } catch (error) { this.accessReady = true; this.stop(); }
         },
         check() {
             if (element.isConnected === false) { this.stop(); return; }
@@ -45,6 +47,7 @@ window.dispensingOwnership = function (element, wire) {
                 try {
                     if (this.disposed || this.alive || !wire.dispensingBlocked) return;
                     this.conflictVisible = false;
+                    this.accessReady = true;
                     let observed = null;
                     try { observed = localStorage.getItem('dispensing-owner:' + element.dataset.claimPresence); } catch (error) {}
                     const candidates = [...new Set([observed, ...JSON.parse(element.dataset.claimPredecessors || '[]').reverse()])]
@@ -63,6 +66,7 @@ window.dispensingOwnership = function (element, wire) {
         },
         remember() {
             if (wire.dispensingBlocked || this.disposed) return;
+            this.accessReady = true;
             this.conflictVisible = false;
             try {
                 localStorage.setItem('dispensing-owner:' + element.dataset.claimPresence, element.dataset.claimComponent);

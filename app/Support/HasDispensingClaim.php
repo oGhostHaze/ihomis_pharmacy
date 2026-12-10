@@ -11,6 +11,23 @@ trait HasDispensingClaim
     public $dispensingClaimPredecessors = [];
     public $dispensingClaimMessage = 'This patient is already being dispensed in another tab or by another user.';
 
+    /** Clear form input without resetting the encounter or its ownership/UI context. */
+    protected function resetDispensingFormExcept(...$properties)
+    {
+        $keep = count($properties) === 1 && is_array($properties[0]) ? $properties[0] : $properties;
+        $context = [
+            'dispensingBlocked', 'dispensingForeignClaim', 'dispensingClaimPredecessors', 'dispensingClaimMessage',
+            'code', 'enccode', 'hpercode', 'location_id', 'encounter', 'toecode', 'mssikey', 'tacode',
+            'encdate', 'diagtext', 'patlast', 'patfirst', 'patmiddle', 'wardname', 'rmname', 'billstat',
+            'hasEncounter', 'can_add_items', 'is_walkin_linked_encounter', 'resolved_walkin_enccode',
+            'take_home_mgh_label', 'uddds_ready', 'queueId', 'queueClinicFilter', 'queueDate', 'queueWindow',
+            'currentQueueNumber', 'currentQueueStatus', 'queueChargeSlipNo', 'showQueuePanel',
+            'queueList', 'chargedQueues', 'chargedEncounters',
+        ];
+        foreach ($context as $property) if (property_exists($this, $property)) $keep[] = $property;
+        $this->resetExcept(array_values(array_unique($keep)));
+    }
+
     private function dispensingClaimId()
     {
         return method_exists($this, 'getId') ? $this->getId() : $this->id;
@@ -52,6 +69,16 @@ trait HasDispensingClaim
     /** Automatic recovery targets one observed predecessor; never scan newer owners. */
     public function autoRecoverDispensingClaim($previousComponent)
     {
+        $before = [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage];
+        try { return $this->performAutoRecoverDispensingClaim($previousComponent); }
+        finally {
+            if (true && $before === [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage]
+                && method_exists($this, 'skipRender')) $this->skipRender();
+        }
+    }
+
+    private function performAutoRecoverDispensingClaim($previousComponent)
+    {
         try {
             $identity = $this->dispensingClaimIdentity();
             if ($identity['released'] ?? false) return false;
@@ -69,6 +96,16 @@ trait HasDispensingClaim
 
     /** Explicit, fenced recovery of an older tab in this authenticated session. */
     public function recoverDispensingClaim($automatic = false)
+    {
+        $before = [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage];
+        try { return $this->performRecoverDispensingClaim($automatic); }
+        finally {
+            if ($automatic && $before === [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage]
+                && method_exists($this, 'skipRender')) $this->skipRender();
+        }
+    }
+
+    private function performRecoverDispensingClaim($automatic = false)
     {
         $saved = session('dispensing-claims.' . $this->dispensingClaimId());
         if ($automatic && ($saved['released'] ?? false)) return false;

@@ -37,10 +37,12 @@ async function flush() {
 }
 (async () => {
     const owner = tab('owner', false), remaining = tab('remaining', true);
+    assert.equal(remaining.component.accessReady, false, 'Page must initialize quietly before checking presence');
     owner.component.init(); owner.component.remember(); remaining.component.init();
     await flush();
     assert.equal(remaining.calls.length, 0, 'Responsive owner must prevent automatic transfer');
     assert.equal(remaining.component.conflictVisible, true, 'A confirmed live owner should show the modal');
+    assert.equal(remaining.component.accessReady, true, 'Live owner response completes initialization');
     owner.component.stop();
     await flush();
     assert.deepEqual(remaining.calls, [['autoRecoverDispensingClaim', 'owner']], 'Owner close should automatically hand off the observed predecessor');

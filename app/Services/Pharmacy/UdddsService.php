@@ -930,7 +930,7 @@ class UdddsService
         $placeholders = implode(',', array_fill(0, count($docointkeys), '?'));
         $items = DB::connection('hospital')->select(
             "SELECT hrxo.*, hdmhdr.drug_concat
-             FROM hospital.dbo.hrxo WITH (UPDLOCK, ROWLOCK)
+             FROM hospital.dbo.hrxo
              INNER JOIN hospital.dbo.hdmhdr ON hdmhdr.dmdcomb = hrxo.dmdcomb AND hdmhdr.dmdctr = hrxo.dmdctr
              INNER JOIN hospital.dbo.henctr enctr ON enctr.enccode = hrxo.enccode AND enctr.toecode = 'ADM'
              WHERE hrxo.docointkey IN ({$placeholders})
@@ -1022,7 +1022,7 @@ class UdddsService
                     ->whereHas('enctr', function ($query) { $query->where('toecode', 'ADM'); })
                     ->where(function ($query) use ($locationId) { $query->where('loc_code', $locationId)->orWhereNull('loc_code'); })
                     ->whereIn('estatus', ['U', 'P'])->where(function ($query) { $query->whereNull('qtyissued')->orWhere('qtyissued', 0); })
-                    ->orderBy('docointkey')->lockForUpdate()->get();
+                    ->orderBy('docointkey')->get();
                 if ($orders->count() !== count($keys)) return ['ok' => false, 'message' => 'Some selected orders changed or are already issued. Refresh the queue and select again.', 'pcchrgcods' => []];
                 foreach ($orders as $order) {
                     if (empty($order->uddds_source_docointkey)) return ['ok' => false, 'message' => 'Only generated daily UDDDS orders can use alternate funds.', 'pcchrgcods' => []];

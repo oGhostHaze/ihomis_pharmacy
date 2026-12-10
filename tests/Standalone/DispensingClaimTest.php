@@ -73,7 +73,17 @@ namespace {
     }
     class ClaimScreenDouble {
         use \App\Support\HasDispensingClaim;
-        public $id, $hpercode, $enccode, $writes = 0;
+        public $id, $hpercode, $enccode, $writes = 0, $skippedRenders = 0;
+        public $order_qty = null, $selected_items = [], $queueId = null, $currentQueueStatus = null;
+        protected function resetExcept(...$properties) {
+            $keep = count($properties) === 1 && is_array($properties[0]) ? $properties[0] : $properties;
+            foreach ((new \ReflectionClass($this))->getDefaultProperties() as $property => $value) {
+                if (!in_array($property, $keep, true)) $this->$property = $value;
+            }
+        }
+        public function resetArrayForm() { $this->resetDispensingFormExcept(['id', 'selected_items']); }
+        public function resetVariadicForm() { $this->resetDispensingFormExcept('id', 'selected_items'); }
+        public function skipRender() { $this->skippedRenders++; }
         public function __construct($id, $patient) { $this->id = $id; $this->hpercode = $patient; $this->enccode = 'signed-encounter-' . $patient; }
         public function enter() { $this->startDispensingClaim(); }
         public function mutate() { if (!$this->requireDispensingClaim()) return; $this->writes++; }
@@ -339,6 +349,53 @@ namespace {
         $newWinner->dehydrate();
         ownershipCheck(!$waiting->recoverDispensingClaim(true), 'Automatic fallback must not chase an owner acquired after this page opened');
         $waiting->dehydrate();
+
+        $claimTestService = $first;
+        $heartbeatOwner = new ClaimScreenDouble('heartbeat-owner', 'heartbeat-patient');
+        $heartbeatOwner->enter(); $heartbeatOwner->dehydrate();
+        ownershipCheck($heartbeatOwner->refreshDispensingClaim(), 'Owner heartbeat must renew access');
+        ownershipCheck($heartbeatOwner->skippedRenders === 1, 'Unchanged heartbeat must not redraw the dispensing page');
+        $heartbeatOwner->dehydrate();
+        $claimTestService = $second;
+        $heartbeatWaiter = new ClaimScreenDouble('heartbeat-waiter', 'heartbeat-patient');
+        $heartbeatWaiter->enter(); $heartbeatWaiter->dehydrate();
+        ownershipCheck(!$heartbeatWaiter->refreshDispensingClaim(), 'Active owner remains protected on heartbeat');
+        ownershipCheck($heartbeatWaiter->skippedRenders === 1, 'Unchanged blocked heartbeat must not redraw the page');
+        $heartbeatWaiter->dehydrate();
+        $now += 121;
+        ownershipCheck($heartbeatWaiter->refreshDispensingClaim(), 'Expired claim should recover on heartbeat');
+        ownershipCheck($heartbeatWaiter->skippedRenders === 1, 'Actual access state changes must render so controls update');
+        $heartbeatWaiter->dehydrate();
+
+        $claimTestService = $first;
+        $formOwner = new ClaimScreenDouble('form-reset-owner', 'form-reset-patient');
+        $formOwner->enter();
+        foreach (['resetArrayForm', 'resetVariadicForm'] as $resetMethod) {
+            $formOwner->order_qty = 7;
+            $formOwner->selected_items = ['keep-selection'];
+            $formOwner->queueId = 42;
+            $formOwner->currentQueueStatus = 'ready';
+            $message = $formOwner->dispensingClaimMessage;
+            $predecessors = $formOwner->dispensingClaimPredecessors;
+            $formOwner->$resetMethod();
+            ownershipCheck($formOwner->order_qty === null, 'Form quantities must still reset');
+            ownershipCheck(!$formOwner->dispensingBlocked && !$formOwner->dispensingForeignClaim, 'Item entry must not reset owned access to blocked');
+            ownershipCheck($formOwner->queueId === 42 && $formOwner->currentQueueStatus === 'ready', 'Item entry must preserve queue context');
+            ownershipCheck($formOwner->selected_items === ['keep-selection'] && $formOwner->hpercode === 'form-reset-patient', 'Reset must preserve selection and encounter');
+            ownershipCheck($formOwner->dispensingClaimMessage === $message && $formOwner->dispensingClaimPredecessors === $predecessors, 'Reset must preserve all ownership UI state');
+            $formOwner->mutate();
+            ownershipCheck($formOwner->writes === 1, 'Owner must continue without recovery after form reset');
+        }
+        $formOwner->dehydrate();
+        $claimTestService = $second;
+        $claimTestActor = 'other-user';
+        $blockedForm = new ClaimScreenDouble('blocked-form-reset', 'form-reset-patient');
+        $blockedForm->enter(); $blockedForm->resetArrayForm();
+        ownershipCheck($blockedForm->dispensingBlocked && $blockedForm->dispensingForeignClaim, 'Reset must preserve a real ownership conflict');
+        $blockedForm->mutate();
+        ownershipCheck($blockedForm->writes === 0, 'Reset cannot authorize a blocked tab');
+        $blockedForm->dehydrate();
+        $claimTestActor = 'user-a';
 
         file_put_contents($directory . DIRECTORY_SEPARATOR . hash('sha256', 'CORRUPT') . '.json', 'invalid-json');
         ownershipFailure(function () use ($first) { $first->claim('corrupt', 'tab', true); });

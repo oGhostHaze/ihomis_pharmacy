@@ -429,7 +429,7 @@ class EncounterTransactionView extends Component
     private function perform_issue_order($bnb = null)
     {
         $keys = array_map(function ($key) { return trim((string) $key, "'\""); }, $this->selected_items);
-        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->lockForUpdate()->get();
+        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->get();
         if ($orders->isEmpty() || $orders->count() !== count($keys) || $orders->contains(function ($order) { return (float) $order->qtyissued > 0 || $order->estatus === 'S'; })) {
             throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are already issued or changed. Refresh the list.']);
         }
@@ -831,7 +831,7 @@ class EncounterTransactionView extends Component
                     ->update(['stat' => 'I']);
             }
 
-            $this->resetExcept(array_merge($this->encounterStateProperties(), [
+            $this->resetDispensingFormExcept(array_merge($this->encounterStateProperties(), [
                 'generic',
                 'rx_dmdcomb',
                 'rx_dmdctr',
@@ -881,7 +881,7 @@ class EncounterTransactionView extends Component
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
+        $item = DrugOrder::where('docointkey', $item->docointkey)->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
@@ -1106,7 +1106,7 @@ class EncounterTransactionView extends Component
                 ->where('id', $rx_id)
                 ->update(['stat' => 'I']);
 
-            $this->resetExcept(array_merge($this->encounterStateProperties(), [
+            $this->resetDispensingFormExcept(array_merge($this->encounterStateProperties(), [
                 'generic',
                 'stocks',
                 'charges',

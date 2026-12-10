@@ -26,10 +26,10 @@
             Checking dispensing access…
         </p>
         <div wire:key="dispensing-ownership-conflict" role="dialog" aria-modal="true" class="grid"
-            x-show="conflictVisible || $wire.dispensingForeignClaim"
+            x-show="accessReady &amp;&amp; (conflictVisible || $wire.dispensingForeignClaim)"
             aria-labelledby="dispensing-ownership-title" aria-describedby="dispensing-ownership-message"
             style="display:none;position:fixed;inset:0;z-index:2147483000;place-items:center;padding:20px;background:rgba(15,23,42,.3);"
-            x-data x-effect="if (conflictVisible || $wire.dispensingForeignClaim) $nextTick(() => $refs.retryAccess.focus())"
+            x-data x-effect="if (accessReady &amp;&amp; (conflictVisible || $wire.dispensingForeignClaim)) $nextTick(() => $refs.retryAccess.focus())"
             x-on:keydown.escape.prevent.stop
             x-on:keydown.tab="if ($event.shiftKey && document.activeElement === $refs.leaveDispensing) { $event.preventDefault(); $refs.retryAccess.focus(); } else if (!$event.shiftKey && document.activeElement === $refs.retryAccess) { $event.preventDefault(); $refs.leaveDispensing.focus(); }">
             <section class="bg-base-100 text-base-content"

@@ -2,6 +2,10 @@
 
 ## Dispensing ownership
 
+Adding ordinary stock items or prescription items clears only form inputs. It preserves dispensing ownership, the patient/encounter and any linked queue, so the owning tab can continue without recovering or refreshing access. All broad form resets share this preservation rule; quantity, remarks and search-only resets remain targeted. On page initialization, ownership checks run quietly before a conflict overlay can appear.
+
+Ownership heartbeat and automatic recovery requests run in the background; they do not reload the browser page. Responses with unchanged access state skip Livewire rendering. Access changes update the interface. Explicit hrxo update/read lock hints have been removed from ownership-protected issuance, returns and UDDDS order reads. Patient ownership and order-status checks remain enforced; atomic stock deductions, stock-row/medicine coordination, transactions and legacy global inventory gates remain where applicable. SQL Server still takes automatic locks for writes to hrxo, hrxoissue and hrxoreturn.
+
 An unresolved same-login claim now shows only **Checking dispensing access…**, without dimming or blocking the page with a modal. Recovery runs automatically. The conflict overlay appears when a separate responsive owner tab is detected or the server finds an active claim outside this login session. Order mutations still require verified ownership while checking. Detached/cached page instances do not count as live tabs. Heartbeats redraw the page only when the access state changes.
 
 Automatic recovery now checks for an owning tab using browser tab messages. When only the current tab remains, or the owning tab closes, it attempts a fenced transfer of the old same-login claim within approximately 2-8 seconds, without clicking Recover my access. A responding owner prevents transfer. Each transfer checks the exact previous token; competing recovery attempts cannot replay it. An old or suspended page loses write permission if its claim is transferred.
