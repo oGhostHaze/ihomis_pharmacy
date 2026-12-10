@@ -102,112 +102,46 @@ namespace {
         public function mutatePrescription($id) { if (!$this->requireDispensingPrescription($id)) return; $this->writes++; }
     }
 
-    $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dispensing-user-test-' . bin2hex(random_bytes(8));
-    $now = 1000;
-    $clock = function () use (&$now) { return $now; };
-    $first = new DispensingClaim($directory, 120, $clock);
-    $second = new DispensingClaim($directory, 120, $clock);
-    try {
-        $claimTestActor = 'user-a';
-        $claimTestService = $first;
-        $tabA = new ClaimScreenDouble('a-patient-one', 'patient-one');
-        $tabA->enter();
-        ownershipCheck(!$tabA->dispensingBlocked, 'First patient must be accessible');
-        $tabA->dehydrate();
-        $claimTestService = $second;
-        $tabB = new ClaimScreenDouble('a-patient-two', 'patient-two');
-        $tabB->enter();
-        ownershipCheck(!$tabB->dispensingBlocked, 'Different patients in multiple tabs must not conflict');
-        $tabB->dehydrate();
-        $samePatient = new ClaimScreenDouble('a-patient-one-second-tab', 'patient-one');
-        $samePatient->enter();
-        ownershipCheck(!$samePatient->dispensingBlocked, 'Same user must be allowed multiple tabs for the same patient');
-        $samePatient->dehydrate();
-        $reloaded = new ClaimScreenDouble('a-refreshed-component', 'patient-one');
-        $reloaded->enter();
-        ownershipCheck(!$reloaded->dispensingBlocked, 'Refresh must work immediately without ticket or recovery calls');
-        $reloaded->dehydrate();
-
-        unset($claimTestSession['dispensing-claims.a-refreshed-component']);
-        $reloaded->mutate();
-        ownershipCheck($reloaded->writes === 1, 'Signed context must survive lost per-component session entries');
-        $reloaded->dehydrate();
-        foreach (['resetArrayForm', 'resetVariadicForm'] as $resetMethod) {
-            $reloaded->queueId = 42; $reloaded->currentQueueStatus = 'ready';
-            $reloaded->selected_items = ['selected']; $reloaded->order_qty = 7;
-            $context = $reloaded->dispensingContext;
-            $reloaded->$resetMethod();
-            ownershipCheck(!$reloaded->dispensingBlocked && $reloaded->queueId === 42 && $reloaded->order_qty === null, 'Form reset must retain access/queue while clearing input');
-            ownershipCheck($reloaded->dispensingContext === $context && $reloaded->selected_items === ['selected'], 'Form reset must preserve signed context and selection');
-            $reloaded->mutate();
-            ownershipCheck($reloaded->writes === 1, 'Reset owner must continue without recovery');
-            $reloaded->dehydrate();
-        }
-
-        $claimTestActor = 'user-b';
-        $claimTestService = $first;
-        $foreign = new ClaimScreenDouble('b-same-patient', 'patient-one');
-        $foreign->enter();
-        ownershipCheck($foreign->dispensingBlocked && $foreign->dispensingForeignClaim, 'Different user on the same patient must be blocked');
-        $foreign->dispensingBlocked = false;
-        $foreign->mutate();
-        ownershipCheck($foreign->writes === 0, 'UI tampering cannot authorize the other user');
-        ownershipCheck(!$foreign->recoverDispensingClaim(), 'Recovery cannot override another user');
-        $foreign->dehydrate();
-        $independent = new ClaimScreenDouble('b-other-patient', 'patient-three');
-        $independent->enter();
-        ownershipCheck(!$independent->dispensingBlocked, 'Different users with different patients must remain independent');
-        $independent->dehydrate();
-
-        $claimTestActor = 'user-a';
-        $claimTestService = $first;
-        $tabA->mutate(); // Keep the request guard held.
-        $claimTestService = $second;
-        $busy = new ClaimScreenDouble('a-concurrent-request', 'patient-one');
-        $busy->enter();
-        ownershipCheck($busy->dispensingBlocked && !$busy->dispensingForeignClaim, 'An overlapping same-user request is busy, not another-user modal');
-        $busy->dehydrate();
-        $claimTestService = $first; $tabA->dehydrate();
-        $claimTestService = $second; $busy->mutate();
-        ownershipCheck($busy->writes === 1, 'Same user must continue once the running request finishes');
-        $busy->dehydrate();
-
-        unset($claimTestSession['dispensing-claims.a-refreshed-component']);
-        $reloaded->hpercode = 'patient-three';
-        $reloaded->mutate();
-        ownershipCheck($reloaded->dispensingBlocked, 'Changing the public patient must fail signed context validation');
-        $reloaded->hpercode = 'patient-one'; $reloaded->dehydrate();
-
-        $claimTestService = $first;
-        $first->claim('legacy-patient', 'legacy-random-token', true); $first->close();
-        $claimTestSession['dispensing-claims.legacy-tab'] = ['actor' => 'user-a', 'patient' => 'legacy-patient', 'owner' => 'legacy-random-token'];
-        $migrated = new ClaimScreenDouble('new-user-policy', 'legacy-patient');
-        $migrated->enter();
-        ownershipCheck(!$migrated->dispensingBlocked, 'Older same-login per-tab claims must migrate automatically');
-        $migrated->dehydrate();
-
-        $claimTestService = $second;
-        $batchRuns = 0;
+    $claimTestService = new DispensingClaim('unused-no-files-created');
+    $first = $claimTestService;
+    $second = new DispensingClaim('unused-no-files-created');
+    ownershipCheck($first->claim('patient-one', 'user-a', true), 'First user can access patient');
+    ownershipCheck($second->claim('patient-one', 'user-b', true), 'Second user can access same patient immediately');
+    ownershipCheck(!$second->foreignClaim('patient-one', []), 'No exclusive patient owner');
+    $a = new ClaimScreenDouble('a', 'patient-one');
+    $a->enter();
+    $claimTestActor = 'user-b';
+    $b = new ClaimScreenDouble('b', 'patient-one');
+    $b->enter(); $b->mutate();
+    ownershipCheck(!$b->dispensingBlocked && $b->writes === 1, 'Other user can dispense same patient');
+    $claimTestSession['dispensing-claims.b']['released'] = true;
+    $b->mutate();
+    ownershipCheck($b->writes === 2, 'Legacy finished access cannot block dispensing');
+    $b->finishDispensing(); $b->mutate();
+    ownershipCheck($b->writes === 3, 'Old Finish action cannot restrict access');
+    $claimTestActor = 'user-a'; $a->mutate();
+    ownershipCheck($a->writes === 1, 'First user still has access');
+    $batchRuns = 0;
+    $first->forPatients(['patient-one'], function () use ($second, &$batchRuns) {
         $second->forPatients(['patient-one'], function () use (&$batchRuns) { $batchRuns++; });
-        ownershipCheck($batchRuns === 1, 'Authenticated batch must share the same user ownership');
-        $second->close();
-        $claimTestActor = 'user-b';
-        ownershipFailure(function () use ($second) { $second->forPatients(['patient-one'], function () {}); });
-        $second->close();
-
-        $now += 121;
-        $foreign->dispensingBlocked = true;
-        $foreign->mutate();
-        ownershipCheck($foreign->writes === 1, 'After lease expiry a different user may acquire free access');
-        $foreign->dehydrate();
-        $claimTestActor = 'user-a';
-        $tabA->mutate();
-        ownershipCheck($tabA->dispensingBlocked && $tabA->dispensingForeignClaim, 'Expired old owner cannot overwrite a new user claim');
-        $tabA->dehydrate();
-        echo "PASS: user-scoped ownership, different-patient tabs, same-user tabs/refresh, lost-session context, form resets, cross-user exclusion, busy request fencing, legacy migration and batch ownership (no database).\n";
-    } finally {
-        $first->close(); $second->close();
-        foreach (glob($directory . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) unlink($file);
-        if (is_dir($directory)) rmdir($directory);
-    }
+    });
+    ownershipCheck($batchRuns === 1, 'Overlapping batches are not excluded by patient ownership');
+    $claimTestActor = 'user-b';
+    \Illuminate\Support\Facades\DB::$orders = ['correct' => 'patient-one', 'wrong' => 'patient-two'];
+    $b->mutateOrder('correct'); $before = $b->writes;
+    $b->mutateOrder('wrong'); $b->mutateOrder('missing');
+    ownershipCheck($b->writes === $before, 'Wrong-patient and missing orders remain rejected');
+    \Illuminate\Support\Facades\DB::$prescriptions = [1 => 'patient-one', 2 => 'patient-two'];
+    $b->mutatePrescription(1); $before = $b->writes;
+    $b->mutatePrescription(2);
+    ownershipCheck($b->writes === $before, 'Wrong-patient prescriptions remain rejected');
+    unset($claimTestSession['dispensing-claims.b']);
+    $b->mutate();
+    ownershipCheck($b->writes === $before + 1, 'Signed context survives missing session entry');
+    $b->hpercode = 'patient-two'; $before = $b->writes; $b->mutate();
+    ownershipCheck($b->writes === $before && $b->dispensingBlocked, 'Patient tampering remains rejected');
+    $b->hpercode = 'patient-one'; $claimTestActor = 'user-c'; $b->mutate();
+    ownershipCheck($b->writes === $before, 'Actor tampering remains rejected');
+    ownershipFailure(function () use ($first) { $first->forPatients([''], function () {}); });
+    echo "PASS: shared patient access, overlapping batches, legacy release compatibility and signed patient/order/prescription validation (no database).\n";
 }

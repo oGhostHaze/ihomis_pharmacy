@@ -4,7 +4,7 @@
 
 ### Errors and fixes
 
-- Removed the blocking dispensing access modal, inline access warning and Check access button. Server-side ownership checks remain enforced.
+- All authorized users can dispense for the same patient without exclusive patient ownership, access recovery or Finish dispensing. Patient/encounter validation, order checks and stock safeguards remain enforced.
 
 - Fixed adding ordinary or prescribed items resetting dispensing ownership to blocked. All broad dispensing form resets now retain patient/encounter, ownership and linked-queue context while clearing form inputs. Ownership initialization stays quiet until access checks finish.
 
