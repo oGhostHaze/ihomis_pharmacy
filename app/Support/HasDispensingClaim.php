@@ -7,6 +7,8 @@ use App\Services\Pharmacy\DispensingClaim;
 trait HasDispensingClaim
 {
     public $dispensingBlocked = true;
+    public $dispensingForeignClaim = false;
+    public $dispensingClaimPredecessors = [];
     public $dispensingClaimMessage = 'This patient is already being dispensed in another tab or by another user.';
 
     private function dispensingClaimId()
@@ -27,11 +29,17 @@ trait HasDispensingClaim
 
     protected function startDispensingClaim()
     {
+        foreach ((array) session('dispensing-claims') as $id => $previous) {
+            if (is_array($previous) && ($previous['actor'] ?? '') === (string) auth()->id()
+                && ($previous['patient'] ?? '') === (string) $this->hpercode) $this->dispensingClaimPredecessors[] = (string) $id;
+        }
         session(['dispensing-claims.' . $this->dispensingClaimId() => [
             'patient' => (string) $this->hpercode,
             'actor' => (string) auth()->id(),
             'encounter' => hash('sha256', (string) $this->enccode),
             'owner' => bin2hex(random_bytes(32)),
+            'entered_at' => microtime(true),
+            'ever_owned' => false,
         ]]);
         $this->claimDispensing();
     }
@@ -39,6 +47,58 @@ trait HasDispensingClaim
     public function claimDispensing()
     {
         return $this->checkDispensingClaim(true);
+    }
+
+    /** Automatic recovery targets one observed predecessor; never scan newer owners. */
+    public function autoRecoverDispensingClaim($previousComponent)
+    {
+        try {
+            $identity = $this->dispensingClaimIdentity();
+            if ($identity['released'] ?? false) return false;
+            $previous = is_string($previousComponent) && preg_match('/^[a-zA-Z0-9_-]{1,128}$/D', $previousComponent)
+                ? session('dispensing-claims.' . $previousComponent) : null;
+            if (!$previous || ($previous['actor'] ?? '') !== $identity['actor']
+                || ($previous['patient'] ?? '') !== $identity['patient']
+                || $previousComponent === $this->dispensingClaimId()) return false;
+            if (!app(DispensingClaim::class)->resume($identity['patient'], $previous['owner'], $identity['owner'])) return false;
+            unset($identity['resume_owner']);
+            session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+            return $this->checkDispensingClaim(false);
+        } catch (\Throwable $error) { report($error); return false; }
+    }
+
+    /** Explicit, fenced recovery of an older tab in this authenticated session. */
+    public function recoverDispensingClaim($automatic = false)
+    {
+        $saved = session('dispensing-claims.' . $this->dispensingClaimId());
+        if ($automatic && ($saved['released'] ?? false)) return false;
+        if ($this->claimDispensing()) return true;
+        try {
+            $identity = $this->dispensingClaimIdentity();
+            $claims = app(DispensingClaim::class);
+            foreach ((array) session('dispensing-claims') as $previous) {
+                if (!is_array($previous) || ($previous['actor'] ?? '') !== $identity['actor']
+                    || ($previous['patient'] ?? '') !== $identity['patient']) continue;
+                if ($automatic && (($previous['ever_owned'] ?? true) === false
+                    || ($previous['owned_at'] ?? 0) > ($identity['entered_at'] ?? 0))) continue;
+                foreach (array_unique(array_filter([$previous['resume_owner'] ?? null, $previous['owner'] ?? null])) as $owner) {
+                    if ($owner === $identity['owner']) continue;
+                    // resume compares the saved token under the request guard.
+                    // It cannot overwrite an unrelated owner's claim or an active request.
+                    if ($claims->resume($identity['patient'], $owner, $identity['owner'])) {
+                        unset($identity['resume_owner'], $identity['released']);
+                        session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+                        return $this->checkDispensingClaim(false);
+                    }
+                }
+            }
+            $this->dispensingClaimMessage = 'Access is still held by another session or a request is processing. Recovery cannot override it. Wait for it to finish, then try again.';
+        } catch (\Throwable $error) {
+            report($error);
+            $this->dispensingClaimMessage = 'Access could not be recovered safely. Reload the page or contact support.';
+        }
+        $this->dispensingBlocked = true;
+        return false;
     }
 
     public function resumeDispensingClaim($previousComponent)
@@ -65,7 +125,19 @@ trait HasDispensingClaim
 
     public function refreshDispensingClaim()
     {
-        return $this->checkDispensingClaim(false);
+        $before = [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage];
+        $identity = session('dispensing-claims.' . $this->dispensingClaimId());
+        if ($identity['released'] ?? false) {
+            $this->dispensingBlocked = true;
+            if (method_exists($this, 'skipRender')) $this->skipRender();
+            return false;
+        }
+        // Rejected claims never extend another owner's expiry. Recover an idle
+        // abandoned claim on polling, but never replay a dispensing operation.
+        $owned = $this->checkDispensingClaim(true);
+        if ($before === [$this->dispensingBlocked, $this->dispensingForeignClaim, $this->dispensingClaimMessage]
+            && method_exists($this, 'skipRender')) $this->skipRender();
+        return $owned;
     }
 
     private function checkDispensingClaim($acquire)
@@ -76,12 +148,27 @@ trait HasDispensingClaim
             $owned = $acquire && isset($identity['resume_owner'])
                 ? $claims->resume($identity['patient'], $identity['resume_owner'], $identity['owner']) : false;
             if (!$owned) $owned = $claims->claim($identity['patient'], $identity['owner'], $acquire);
-            if ($owned && isset($identity['resume_owner'])) {
-                unset($identity['resume_owner']);
+            if ($owned && (isset($identity['resume_owner']) || isset($identity['released']))) {
+                unset($identity['resume_owner'], $identity['released']);
                 session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
             }
             $this->dispensingBlocked = !$owned;
-            $this->dispensingClaimMessage = 'This patient is already being dispensed in another tab or by another user, or this tab\'s access has expired. Finish in the other tab, then retry.';
+            $this->dispensingForeignClaim = false;
+            if ($owned) {
+                $identity['ever_owned'] = true;
+                $identity['owned_at'] = $identity['owned_at'] ?? microtime(true);
+                session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+            } else {
+                $known = [];
+                foreach ((array) session('dispensing-claims') as $other) {
+                    if (is_array($other) && ($other['actor'] ?? '') === $identity['actor']
+                        && ($other['patient'] ?? '') === $identity['patient']) {
+                        foreach (['owner', 'resume_owner'] as $field) if (isset($other[$field])) $known[] = $other[$field];
+                    }
+                }
+                $this->dispensingForeignClaim = $claims->foreignClaim($identity['patient'], $known);
+            }
+            $this->dispensingClaimMessage = 'This page does not currently own dispensing access. If you closed or refreshed your previous tab, choose Recover my access. Access held by another user remains protected.';
             return $owned;
         } catch (\Throwable $error) {
             report($error);
@@ -113,9 +200,11 @@ trait HasDispensingClaim
         try {
             $identity = $this->dispensingClaimIdentity();
             app(DispensingClaim::class)->release($identity['patient'], $identity['owner']);
+            $identity['released'] = true;
+            session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
         } finally {
             $this->dispensingBlocked = true;
-            $this->dispensingClaimMessage = 'Dispensing access released. Choose Retry access to continue.';
+            $this->dispensingClaimMessage = 'Dispensing access released. Choose Recover my access to continue.';
         }
     }
 

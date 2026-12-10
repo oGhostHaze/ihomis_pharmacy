@@ -4,6 +4,16 @@
 
 ### Errors and fixes
 
+- Replaced placeholder mobile navigation with the real permission-controlled pharmacy menus, active links and account actions. Added a scrollable touch-friendly drawer with keyboard closing and focus handling.
+
+- Dispensing now resolves same-login stale access quietly instead of immediately showing a blocking modal. Detached pages no longer count as live tabs; automatic recovery checks server-known ownership when browser IDs are stale. Unchanged heartbeats no longer redraw the dispensing page.
+
+- Dispensing now automatically recovers an older same-login claim when no owning browser tab responds, including after a tab closes. Live owner tabs remain protected; unsupported browsers and other sessions use the existing expiry fallback.
+
+- Added Recover my access for dispensing claims left by an older tab in the same login session. Recovery invalidates the old page, cannot override another user's claim, and refuses to interrupt a running request.
+
+- Fixed refreshed dispensing tabs losing their prior ownership identity. Blocked tabs now automatically recover abandoned claims after expiry without repeating a charge or issuance.
+
 - Charge slips now open after successful charging without depending on a popup launched from an asynchronous response. A manual opening link is available when the browser blocks the reserved window. Charging success counts all changed items.
 
 - Fixed Leave dispensing opening a nonexistent dashboard URL by using the application's named dashboard route.

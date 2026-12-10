@@ -34,6 +34,13 @@ namespace {
     function session($value) {
         global $claimTestSession;
         if (is_array($value)) { $claimTestSession = array_merge($claimTestSession, $value); return; }
+        if ($value === 'dispensing-claims') {
+            $claims = [];
+            foreach ($claimTestSession as $key => $identity) {
+                if (strpos($key, 'dispensing-claims.') === 0) $claims[substr($key, 18)] = $identity;
+            }
+            return $claims;
+        }
         return $claimTestSession[$value] ?? null;
     }
     function app($class) {
@@ -234,6 +241,104 @@ namespace {
         $claimTestService = $second;
         ownershipCheck($busyReload->claimDispensing(), 'Explicit retry must complete the deferred reload handoff');
         $busyReload->dehydrate();
+
+        $claimTestService = $first;
+        $abandoned = new ClaimScreenDouble('abandoned-owner', 'abandoned-patient');
+        $abandoned->enter(); $abandoned->dehydrate();
+        $claimTestService = $second;
+        $survivor = new ClaimScreenDouble('remaining-tab', 'abandoned-patient');
+        $survivor->enter();
+        ownershipCheck(!$survivor->refreshDispensingClaim(), 'Polling must not steal an active owner');
+        $survivor->dehydrate();
+        $now += 121;
+        ownershipCheck($survivor->refreshDispensingClaim(), 'Remaining tab must automatically recover an expired abandoned claim');
+        $survivor->mutate();
+        ownershipCheck($survivor->writes === 1, 'Recovered tab must be able to work');
+        $survivor->finishDispensing();
+        ownershipCheck(!$survivor->refreshDispensingClaim(), 'Finish dispensing must not automatically reacquire access');
+        ownershipCheck($survivor->claimDispensing(), 'An explicit retry must resume after finishing');
+        $survivor->dehydrate();
+
+        $claimTestService = $first;
+        $lost = new ClaimScreenDouble('lost-tab', 'recovery-patient');
+        $lost->enter(); $lost->dehydrate();
+        $claimTestService = $second;
+        $recovering = new ClaimScreenDouble('only-tab', 'recovery-patient');
+        $recovering->enter();
+        ownershipCheck($recovering->dispensingBlocked, 'Fresh tab must not take an active claim automatically');
+        ownershipCheck($recovering->recoverDispensingClaim(), 'Explicit recovery must fence an older tab in the same session');
+        $recovering->dehydrate();
+        $claimTestService = $first;
+        $lost->mutate();
+        ownershipCheck($lost->writes === 0, 'Recovered old tab must lose write access');
+        $lost->dehydrate();
+        $claimTestActor = 'another-user';
+        $intruder = new ClaimScreenDouble('other-user-tab', 'recovery-patient');
+        $intruder->enter();
+        ownershipCheck(!$intruder->recoverDispensingClaim(), 'Recovery must not transfer another user claim');
+        $intruder->dehydrate();
+        $claimTestActor = 'user-a';
+        $claimTestService = $second;
+        $recovering->mutate();
+        $claimTestService = $first;
+        $busyRecovery = new ClaimScreenDouble('busy-recovery', 'recovery-patient');
+        $busyRecovery->enter();
+        ownershipCheck(!$busyRecovery->recoverDispensingClaim(), 'Recovery must not interrupt a guarded write request');
+        $busyRecovery->dehydrate();
+        $claimTestService = $second;
+        $recovering->dehydrate();
+
+        $claimTestService = $first;
+        $closedOwner = new ClaimScreenDouble('auto-closed-owner', 'automatic-patient');
+        $closedOwner->enter(); $closedOwner->dehydrate();
+        $claimTestService = $second;
+        $firstSurvivor = new ClaimScreenDouble('auto-first-survivor', 'automatic-patient');
+        $firstSurvivor->enter(); $firstSurvivor->dehydrate();
+        $secondSurvivor = new ClaimScreenDouble('auto-second-survivor', 'automatic-patient');
+        $secondSurvivor->enter();
+        ownershipCheck($firstSurvivor->autoRecoverDispensingClaim('auto-closed-owner'), 'A remaining tab must automatically hand off the closed page token');
+        $firstSurvivor->dehydrate();
+        ownershipCheck(!$secondSurvivor->autoRecoverDispensingClaim('auto-closed-owner'), 'A simultaneous recovery must not chase or replace the new owner');
+        $secondSurvivor->dehydrate();
+        $claimTestService = $first;
+        $closedOwner->mutate();
+        ownershipCheck($closedOwner->writes === 0, 'Automatically recovered old page must be fenced');
+        $closedOwner->dehydrate();
+        $claimTestActor = 'another-user';
+        $foreignAuto = new ClaimScreenDouble('auto-other-user', 'automatic-patient');
+        $foreignAuto->enter();
+        ownershipCheck(!$foreignAuto->autoRecoverDispensingClaim('auto-first-survivor'), 'Automatic recovery must not override another user');
+        $foreignAuto->dehydrate();
+        $claimTestActor = 'user-a';
+
+        $claimTestService = $first;
+        $staleOwner = new ClaimScreenDouble('known-stale-owner', 'classification-patient');
+        $staleOwner->enter(); $staleOwner->dehydrate();
+        $claimTestService = $second;
+        $checking = new ClaimScreenDouble('classification-survivor', 'classification-patient');
+        $checking->enter();
+        ownershipCheck(!$checking->dispensingForeignClaim, 'Known same-login stale claim must not be classified as a foreign conflict');
+        ownershipCheck($checking->recoverDispensingClaim(true), 'Automatic fallback must find the actual older same-session owner');
+        $checking->dehydrate();
+        $claimTestActor = 'different-user';
+        $foreign = new ClaimScreenDouble('classification-foreign', 'classification-patient');
+        $foreign->enter();
+        ownershipCheck($foreign->dispensingForeignClaim, 'An active claim outside the current user must still be shown as a conflict');
+        ownershipCheck(!$foreign->recoverDispensingClaim(true), 'Automatic fallback must not override another user');
+        $foreign->dehydrate();
+        $claimTestActor = 'user-a';
+        $claimTestService = $first;
+        $older = new ClaimScreenDouble('race-older', 'race-patient');
+        $older->enter(); $older->dehydrate();
+        $claimTestService = $second;
+        $waiting = new ClaimScreenDouble('race-waiting', 'race-patient');
+        $waiting->enter(); $waiting->dehydrate();
+        $newWinner = new ClaimScreenDouble('race-winner', 'race-patient');
+        $newWinner->enter();
+        ownershipCheck($newWinner->recoverDispensingClaim(true), 'First recovery fixture must succeed');
+        $newWinner->dehydrate();
+        ownershipCheck(!$waiting->recoverDispensingClaim(true), 'Automatic fallback must not chase an owner acquired after this page opened');
+        $waiting->dehydrate();
 
         file_put_contents($directory . DIRECTORY_SEPARATOR . hash('sha256', 'CORRUPT') . '.json', 'invalid-json');
         ownershipFailure(function () use ($first) { $first->claim('corrupt', 'tab', true); });

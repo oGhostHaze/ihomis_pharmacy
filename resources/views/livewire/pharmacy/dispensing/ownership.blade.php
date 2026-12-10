@@ -1,23 +1,35 @@
+@include('livewire.pharmacy.dispensing.ownership-script')
 <div wire:poll.30s="refreshDispensingClaim"
+    data-claim-presence="{{ hash('sha256', (string) auth()->id() . ':' . (string) $hpercode) }}"
+    data-claim-predecessors="{{ json_encode($dispensingClaimPredecessors) }}"
     data-claim-component="{{ $this->id }}"
     data-claim-storage="dispensing-claim:{{ hash('sha256', (string) auth()->id() . ':' . (string) $hpercode . ':' . (string) $enccode) }}"
-    x-data x-init="
+    x-data="dispensingOwnership($el, $wire)" x-effect="if (!$wire.dispensingBlocked) { remember(); try { sessionStorage.setItem($el.dataset.claimStorage, $el.dataset.claimComponent); } catch (error) {} }"
+    x-init="
         try {
             const key = $el.dataset.claimStorage;
             const previous = sessionStorage.getItem(key);
             const current = $el.dataset.claimComponent;
             const navigation = performance.getEntriesByType('navigation')[0];
-            sessionStorage.setItem(key, current);
             if (previous &amp;&amp; previous !== current &amp;&amp; navigation?.type === 'reload') {
-                $wire.resumeDispensingClaim(previous);
+                // Keep the predecessor until the server confirms the handoff.
+                $wire.call('resumeDispensingClaim', previous).then(owned => {
+                    if (owned) sessionStorage.setItem(key, current);
+                }).catch(() => {});
+            } else if (!$wire.dispensingBlocked) {
+                sessionStorage.setItem(key, current);
             }
         } catch (error) { /* Storage unavailable: explicit retry works after lease expiry. */ }
     ">
     @if ($hpercode && $dispensingBlocked)
-        <div wire:key="dispensing-ownership-conflict" role="dialog" aria-modal="true"
+        <p x-show="!conflictVisible &amp;&amp; !$wire.dispensingForeignClaim" class="text-sm text-base-content" role="status" aria-live="polite">
+            Checking dispensing access…
+        </p>
+        <div wire:key="dispensing-ownership-conflict" role="dialog" aria-modal="true" class="grid"
+            x-show="conflictVisible || $wire.dispensingForeignClaim"
             aria-labelledby="dispensing-ownership-title" aria-describedby="dispensing-ownership-message"
-            style="position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.3);"
-            x-data x-init="$nextTick(() => $refs.retryAccess.focus())"
+            style="display:none;position:fixed;inset:0;z-index:2147483000;place-items:center;padding:20px;background:rgba(15,23,42,.3);"
+            x-data x-effect="if (conflictVisible || $wire.dispensingForeignClaim) $nextTick(() => $refs.retryAccess.focus())"
             x-on:keydown.escape.prevent.stop
             x-on:keydown.tab="if ($event.shiftKey && document.activeElement === $refs.leaveDispensing) { $event.preventDefault(); $refs.retryAccess.focus(); } else if (!$event.shiftKey && document.activeElement === $refs.retryAccess) { $event.preventDefault(); $refs.leaveDispensing.focus(); }">
             <section class="bg-base-100 text-base-content"
@@ -27,9 +39,9 @@
                 <div style="display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap;">
                     <a x-ref="leaveDispensing" href="{{ route('dashboard') }}" class="btn btn-ghost"
                         style="text-transform:none;font-weight:600;">Leave dispensing</a>
-                    <button x-ref="retryAccess" type="button" class="btn btn-primary" wire:click="claimDispensing"
-                        wire:loading.attr="disabled" wire:target="claimDispensing"
-                        style="text-transform:none;font-weight:600;">Retry access</button>
+                    <button x-ref="retryAccess" type="button" class="btn btn-primary" wire:click="recoverDispensingClaim"
+                        wire:loading.attr="disabled" wire:target="recoverDispensingClaim"
+                        style="text-transform:none;font-weight:600;">Recover my access</button>
                 </div>
             </section>
         </div>

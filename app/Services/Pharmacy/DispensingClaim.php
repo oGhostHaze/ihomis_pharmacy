@@ -81,6 +81,23 @@ class DispensingClaim
     }
 
     /** One-time reload handoff: the previous page loses ownership atomically. */
+    public function foreignClaim($patient, array $knownOwners)
+    {
+        $key = $this->key($patient);
+        $alreadyHeld = isset($this->handles[$key]);
+        $handle = $this->handle($key);
+        if (!$handle) return false; // Busy is unresolved, not proof of another user.
+        try {
+            $record = $this->read($handle);
+            if (($record['expires'] ?? 0) <= ($this->clock)()) return false;
+            foreach ($knownOwners as $owner) {
+                if (hash_equals($record['owner'], hash('sha256', $owner))) return false;
+            }
+            return true;
+        } finally { if (!$alreadyHeld) $this->closeKey($key); }
+    }
+
+    /** One-time reload handoff: the previous page loses ownership atomically. */
     public function resume($patient, $previousOwner, $owner)
     {
         $key = $this->key($patient);
