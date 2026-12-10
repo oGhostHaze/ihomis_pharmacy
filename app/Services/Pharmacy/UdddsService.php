@@ -18,19 +18,19 @@ class UdddsService
 {
     public static function hasHrxoColumns(): bool
     {
-        static $cached = null;
-
-        if ($cached !== null) {
-            return $cached;
+        // Request attributes expire between requests, including under long-lived workers.
+        $attributes = request()->attributes;
+        if ($attributes->has(__METHOD__)) {
+            return $attributes->get(__METHOD__);
         }
 
         try {
-            $cached = Schema::connection('hospital')->hasColumn('hrxo', 'is_uddds');
+            $available = Schema::connection('hospital')->hasColumn('hrxo', 'is_uddds');
         } catch (\Throwable $e) {
-            $cached = false;
+            return false;
         }
-
-        return $cached;
+        $attributes->set(__METHOD__, $available);
+        return $available;
     }
 
     public static function hrxoSelectColumns(): string
@@ -50,11 +50,17 @@ class UdddsService
 
     public static function hasIntervalColumn(): bool
     {
+        $attributes = request()->attributes;
+        if ($attributes->has(__METHOD__)) {
+            return $attributes->get(__METHOD__);
+        }
         try {
-            return Schema::connection('hospital')->hasColumn('hrxo', 'uddds_interval_days');
+            $available = Schema::connection('hospital')->hasColumn('hrxo', 'uddds_interval_days');
         } catch (\Throwable $e) {
             return false;
         }
+        $attributes->set(__METHOD__, $available);
+        return $available;
     }
 
     private function intervalSelect(): string

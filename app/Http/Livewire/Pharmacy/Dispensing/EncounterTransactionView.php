@@ -75,8 +75,31 @@ class EncounterTransactionView extends Component
     public $take_home_mgh_label = 'Take Home / MGH';
 
 
+    public function hydrate()
+    {
+        $this->loadDispensingPrescriptionRelations();
+    }
+
+    /** Livewire restores model IDs; batch the relations needed by actions and rows. */
+    protected function loadDispensingPrescriptionRelations(): void
+    {
+        $relations = [
+            'active_prescription' => ['data_active.dm', 'data_active.employee'],
+            'active_prescription_all' => ['data.dm', 'data.employee'],
+            'extra_prescriptions' => ['data_active.dm', 'data_active.employee', 'employee'],
+            'extra_prescriptions_all' => ['data.dm', 'data.employee', 'employee'],
+        ];
+        foreach ($relations as $property => $paths) {
+            if ($this->{$property} instanceof \Illuminate\Database\Eloquent\Collection) {
+                $this->{$property}->loadMissing($paths);
+            }
+        }
+    }
+
     public function render()
     {
+        $this->loadDispensingPrescriptionRelations();
+
         $enccode = str_replace('--', ' ', Crypt::decrypt($this->enccode));
 
         if ($this->toecode == 'WALKN') {
@@ -185,7 +208,7 @@ class EncounterTransactionView extends Component
                                 "))->first();
 
 
-        $this->active_prescription = Prescription::where('enccode', $enccode)->has('data_active')->get();
+        $this->active_prescription = Prescription::where('enccode', $enccode)->with('data_active')->has('data_active')->get();
         $this->active_prescription_all = Prescription::where('enccode', $enccode)->with('data')->get();
         $past_log = null;
         switch ($encounter->toecode) {
