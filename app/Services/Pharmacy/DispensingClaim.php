@@ -80,6 +80,22 @@ class DispensingClaim
         return true;
     }
 
+    /** One-time reload handoff: the previous page loses ownership atomically. */
+    public function resume($patient, $previousOwner, $owner)
+    {
+        $key = $this->key($patient);
+        $handle = $this->handle($key);
+        if (!$handle) return false;
+        $record = $this->read($handle);
+        if (!isset($record['owner']) || !hash_equals($record['owner'], hash('sha256', $previousOwner))) {
+            $this->closeKey($key);
+            return false;
+        }
+        $this->write($handle, ['owner' => hash('sha256', $owner), 'expires' => ($this->clock)() + $this->seconds]);
+        $this->owners[$key] = $owner;
+        return true;
+    }
+
     /** Batch services use short claims; a screen's existing claim stays owned by its tab. */
     public function forPatients(array $patients, callable $operation)
     {

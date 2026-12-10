@@ -859,10 +859,36 @@
                         <i data-feather="x-circle" class="w-16 h-16 mx-auto mt-3 text-danger"></i>
                         <div class="mt-2 text-slate-500" id="inf">Create charge slip for all pending items. Continue?</div>
                     `,
-                                    }).then((result) => {
-                                        /* Read more about isConfirmed, isDenied below */
-                                        if (result.isConfirmed) {
-                                            Livewire.emit('charge_items')
+                                    }).then(async (result) => {
+                                        if (!result.isConfirmed) return;
+                                        // Reserve a window during the confirmation click, before
+                                        // the asynchronous request loses browser popup permission.
+                                        const printWindow = window.open('about:blank', '_blank');
+                                        if (printWindow) {
+                                            printWindow.document.title = 'Preparing charge slip';
+                                            printWindow.document.body.textContent = 'Charging items. Please wait…';
+                                        }
+                                        try {
+                                            const outcome = await @this.call('charge_items');
+                                            if (outcome?.status !== 'success' || !outcome.pcchrgcod) {
+                                                if (printWindow && !printWindow.closed) printWindow.close();
+                                                return;
+                                            }
+                                            const url = @json(route('dispensing.rxo.chargeslip', ['pcchrgcod' => '__slip__']))
+                                                .replace('__slip__', encodeURIComponent(outcome.pcchrgcod));
+                                            if (printWindow && !printWindow.closed) {
+                                                printWindow.location.replace(url);
+                                                printWindow.focus();
+                                            } else {
+                                                Swal.fire({
+                                                    title: 'Items charged successfully',
+                                                    html: '<a class="btn btn-primary" target="_blank" rel="noopener" href="' + url + '">Open charge slip</a>',
+                                                    confirmButtonText: 'Done',
+                                                });
+                                            }
+                                        } catch (error) {
+                                            if (printWindow && !printWindow.closed) printWindow.close();
+                                            Swal.fire({ icon: 'warning', title: 'Check charging result', text: 'The charge slip could not be opened. Refresh the orders to verify charging before trying again.' });
                                         }
                                     })
                                 }
@@ -1647,9 +1673,5 @@
                                     });
                                 }
 
-                                window.addEventListener('charged', event => {
-                                    window.open('{{ url('/dispensing/encounter/charge') }}' + '/' +
-                                        event.detail.pcchrgcod, '_blank');
-                                });
                             </script>
                         @endpush

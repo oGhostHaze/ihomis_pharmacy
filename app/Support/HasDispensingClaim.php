@@ -41,6 +41,28 @@ trait HasDispensingClaim
         return $this->checkDispensingClaim(true);
     }
 
+    public function resumeDispensingClaim($previousComponent)
+    {
+        try {
+            $identity = $this->dispensingClaimIdentity();
+            $previous = is_string($previousComponent) && preg_match('/^[a-zA-Z0-9_-]{1,128}$/D', $previousComponent)
+                ? session('dispensing-claims.' . $previousComponent) : null;
+            if ($previous && $previousComponent !== $this->dispensingClaimId()
+                && ($previous['actor'] ?? '') === $identity['actor']
+                && ($previous['patient'] ?? '') === $identity['patient']
+                && ($previous['encounter'] ?? '') === $identity['encounter']) {
+                // Retain the predecessor for an explicit retry if its last request is still running.
+                $identity['resume_owner'] = $previous['resume_owner'] ?? $previous['owner'];
+                session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+            }
+            return $this->claimDispensing();
+        } catch (\Throwable $error) {
+            report($error);
+            $this->dispensingBlocked = true;
+            return false;
+        }
+    }
+
     public function refreshDispensingClaim()
     {
         return $this->checkDispensingClaim(false);
@@ -50,7 +72,14 @@ trait HasDispensingClaim
     {
         try {
             $identity = $this->dispensingClaimIdentity();
-            $owned = app(DispensingClaim::class)->claim($identity['patient'], $identity['owner'], $acquire);
+            $claims = app(DispensingClaim::class);
+            $owned = $acquire && isset($identity['resume_owner'])
+                ? $claims->resume($identity['patient'], $identity['resume_owner'], $identity['owner']) : false;
+            if (!$owned) $owned = $claims->claim($identity['patient'], $identity['owner'], $acquire);
+            if ($owned && isset($identity['resume_owner'])) {
+                unset($identity['resume_owner']);
+                session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+            }
             $this->dispensingBlocked = !$owned;
             $this->dispensingClaimMessage = 'This patient is already being dispensed in another tab or by another user, or this tab\'s access has expired. Finish in the other tab, then retry.';
             return $owned;

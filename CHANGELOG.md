@@ -4,6 +4,8 @@
 
 ### Errors and fixes
 
+- Charge slips now open after successful charging without depending on a popup launched from an asynchronous response. A manual opening link is available when the browser blocks the reserved window. Charging success counts all changed items.
+
 - Fixed Leave dispensing opening a nonexistent dashboard URL by using the application's named dashboard route.
 
 - Fixed the competing-tab dispensing warning disappearing on refresh. A single soft backdrop and compact dialog now render directly from the blocked state, without legacy modal styles or JavaScript opening logic.

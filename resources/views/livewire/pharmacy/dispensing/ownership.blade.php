@@ -1,4 +1,18 @@
-<div wire:poll.30s="refreshDispensingClaim">
+<div wire:poll.30s="refreshDispensingClaim"
+    data-claim-component="{{ $this->id }}"
+    data-claim-storage="dispensing-claim:{{ hash('sha256', (string) auth()->id() . ':' . (string) $hpercode . ':' . (string) $enccode) }}"
+    x-data x-init="
+        try {
+            const key = $el.dataset.claimStorage;
+            const previous = sessionStorage.getItem(key);
+            const current = $el.dataset.claimComponent;
+            const navigation = performance.getEntriesByType('navigation')[0];
+            sessionStorage.setItem(key, current);
+            if (previous &amp;&amp; previous !== current &amp;&amp; navigation?.type === 'reload') {
+                $wire.resumeDispensingClaim(previous);
+            }
+        } catch (error) { /* Storage unavailable: explicit retry works after lease expiry. */ }
+    ">
     @if ($hpercode && $dispensingBlocked)
         <div wire:key="dispensing-ownership-conflict" role="dialog" aria-modal="true"
             aria-labelledby="dispensing-ownership-title" aria-describedby="dispensing-ownership-message"

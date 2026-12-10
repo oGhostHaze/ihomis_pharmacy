@@ -2,9 +2,13 @@
 
 ## Dispensing ownership
 
+After confirming charging, the satellite reserves a print window and loads the charge slip after charging succeeds. If popups are blocked or that window was closed, use **Open charge slip** in the success message. A failed attempt closes the waiting window. Verify order status before retrying an unconfirmed charge. Main PDIMS opens its in-page charge-slip preview after the processing dialog finishes.
+
 Opening a patient's dispensing encounter claims dispensing access for that browser tab. Other tabs and users see **Dispensing unavailable** and cannot charge, issue, return, or edit that patient's orders. Ownership covers the patient across encounters, including Walk-In and MGH links.
 
 Use **Finish dispensing** when done to release access immediately. In another tab, choose **Retry access** after the original tab finishes. Closing or disconnecting a tab releases idle ownership after two minutes without a successful heartbeat. An active server request retains its guard until processing ends, even if it runs longer than two minutes. A stale tab must explicitly retry before writing again.
+
+Refreshing the owning tab hands access to its new page using a one-time token replacement. Refreshing a blocked tab does not take access from the owner. If the previous request is still running, choose **Retry access** after it finishes. Tabs opened before this fix have no saved refresh identity: stop refreshing, allow two minutes without the old owner renewing, then retry in one tab.
 
 The page renews ownership every 30 seconds. Background tabs or a sleeping computer may stop renewing; refresh the order list after regaining access. Ownership rejection does not automatically retry a charge or issuance.
 

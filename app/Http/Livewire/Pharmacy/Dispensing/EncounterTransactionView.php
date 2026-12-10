@@ -404,15 +404,17 @@ class EncounterTransactionView extends Component
         $cnt = 0;
         $pcchrgcod = 'P' . date('y') . '-' . sprintf('%07d', $charge_code->id);
         foreach ($this->selected_items as $docointkey) {
-            $cnt = DB::connection('hospital')->update(
-                "UPDATE hospital.dbo.hrxo SET pcchrgcod = '" . $pcchrgcod . "', estatus = 'P' WHERE docointkey = " . $docointkey . " AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)"
+            $cnt += DB::connection('hospital')->update(
+                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
+                [$pcchrgcod, trim((string) $docointkey, "'\"")]
             );
         }
         if ($cnt and $cnt != 0) {
-            $cnt = 0;
-            $this->dispatchBrowserEvent('charged', ['pcchrgcod' => $pcchrgcod]);
+            // The caller receives this only after runCharging commits successfully.
+            return ['status' => 'success', 'pcchrgcod' => $pcchrgcod];
         } else {
             $this->alert('error', 'No item to charge.');
+            return ['status' => 'error'];
         }
     }
 

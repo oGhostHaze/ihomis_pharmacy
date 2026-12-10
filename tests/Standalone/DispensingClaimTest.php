@@ -185,6 +185,56 @@ namespace {
         ownershipCheck($targets->writes === 2, 'Owned patient prescription must remain editable');
         $targets->dehydrate();
 
+        // Refresh both tabs: only the former owner may resume, with a fresh token.
+        $claimTestService = $first;
+        $beforeReload = new ClaimScreenDouble('reload-owner', 'reload-patient');
+        $beforeReload->enter();
+        $beforeReload->dehydrate();
+        $claimTestService = $second;
+        $blockedBeforeReload = new ClaimScreenDouble('reload-other', 'reload-patient');
+        $blockedBeforeReload->enter();
+        $blockedBeforeReload->dehydrate();
+        $blockedReload = new ClaimScreenDouble('reload-other-new', 'reload-patient');
+        $blockedReload->enter();
+        ownershipCheck(!$blockedReload->resumeDispensingClaim('reload-other'), 'Refreshing a blocked tab must not take ownership');
+        $blockedReload->dehydrate();
+        $claimTestService = $first;
+        $ownerReload = new ClaimScreenDouble('reload-owner-new', 'reload-patient');
+        $ownerReload->enter();
+        ownershipCheck($ownerReload->dispensingBlocked, 'New page initially needs to hand off the previous lease');
+        ownershipCheck($ownerReload->resumeDispensingClaim('reload-owner'), 'The owning tab must resume immediately on refresh');
+        $ownerReload->mutate();
+        ownershipCheck($ownerReload->writes === 1, 'Reloaded owner must be able to write');
+        $ownerReload->dehydrate();
+        $beforeReload->mutate();
+        ownershipCheck($beforeReload->writes === 0, 'Previous page token must be fenced after reload');
+        $claimTestService = $second;
+        $blockedReload->mutate();
+        ownershipCheck($blockedReload->writes === 0, 'Other refreshed tab must remain blocked');
+        ownershipCheck(!$blockedReload->resumeDispensingClaim('reload-owner'), 'A previous handoff must not be replayable');
+        ownershipCheck(!$blockedReload->resumeDispensingClaim('component-a'), 'Another patient identity cannot be resumed');
+        $claimTestActor = 'user-b';
+        $otherActor = new ClaimScreenDouble('reload-other-actor', 'reload-patient');
+        $otherActor->enter();
+        ownershipCheck(!$otherActor->resumeDispensingClaim('reload-owner-new'), 'Another user must not inherit a reload claim');
+        $otherActor->dehydrate();
+        $claimTestActor = 'user-a';
+
+        // A still-running old request must block handoff until its file guard closes.
+        $claimTestService = $first;
+        $busyOwner = new ClaimScreenDouble('busy-owner', 'busy-patient');
+        $busyOwner->enter();
+        $claimTestService = $second;
+        $busyReload = new ClaimScreenDouble('busy-reload', 'busy-patient');
+        $busyReload->enter();
+        ownershipCheck(!$busyReload->resumeDispensingClaim('busy-owner'), 'Reload must not interrupt a running mutation');
+        $busyReload->dehydrate();
+        $claimTestService = $first;
+        $busyOwner->dehydrate();
+        $claimTestService = $second;
+        ownershipCheck($busyReload->claimDispensing(), 'Explicit retry must complete the deferred reload handoff');
+        $busyReload->dehydrate();
+
         file_put_contents($directory . DIRECTORY_SEPARATOR . hash('sha256', 'CORRUPT') . '.json', 'invalid-json');
         ownershipFailure(function () use ($first) { $first->claim('corrupt', 'tab', true); });
         echo "PASS: shared-host exclusion, independent patients, expiry fencing, stale tabs, release/retry, batch cleanup, server-side UI guards, both component identities, corrupt storage (no database).\n";
