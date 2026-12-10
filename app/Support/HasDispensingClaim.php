@@ -7,6 +7,7 @@ use App\Services\Pharmacy\DispensingClaim;
 trait HasDispensingClaim
 {
     public $dispensingBlocked = true;
+    public $dispensingResumeTicket = '';
     public $dispensingForeignClaim = false;
     public $dispensingClaimPredecessors = [];
     public $dispensingClaimMessage = 'This patient is already being dispensed in another tab or by another user.';
@@ -16,7 +17,7 @@ trait HasDispensingClaim
     {
         $keep = count($properties) === 1 && is_array($properties[0]) ? $properties[0] : $properties;
         $context = [
-            'dispensingBlocked', 'dispensingForeignClaim', 'dispensingClaimPredecessors', 'dispensingClaimMessage',
+            'dispensingBlocked', 'dispensingForeignClaim', 'dispensingClaimPredecessors', 'dispensingClaimMessage', 'dispensingResumeTicket',
             'code', 'enccode', 'hpercode', 'location_id', 'encounter', 'toecode', 'mssikey', 'tacode',
             'encdate', 'diagtext', 'patlast', 'patfirst', 'patmiddle', 'wardname', 'rmname', 'billstat',
             'hasEncounter', 'can_add_items', 'is_walkin_linked_encounter', 'resolved_walkin_enccode',
@@ -64,6 +65,21 @@ trait HasDispensingClaim
     public function claimDispensing()
     {
         return $this->checkDispensingClaim(true);
+    }
+
+    public function resumeDispensingTicket($ticket)
+    {
+        try {
+            $identity = $this->dispensingClaimIdentity();
+            if (!is_string($ticket) || strlen($ticket) > 8192) return false;
+            $saved = json_decode(\Illuminate\Support\Facades\Crypt::decryptString($ticket), true, 512, JSON_THROW_ON_ERROR);
+            if (($saved['actor'] ?? null) !== $identity['actor'] || ($saved['patient'] ?? null) !== $identity['patient']
+                || !is_string($saved['owner'] ?? null)) return false;
+            if (!app(DispensingClaim::class)->resume($identity['patient'], $saved['owner'], $identity['owner'])) return false;
+            unset($identity['resume_owner'], $identity['released']);
+            session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
+            return $this->checkDispensingClaim(false);
+        } catch (\Throwable $error) { return false; }
     }
 
     /** Automatic recovery targets one observed predecessor; never scan newer owners. */
@@ -192,6 +208,13 @@ trait HasDispensingClaim
             $this->dispensingBlocked = !$owned;
             $this->dispensingForeignClaim = false;
             if ($owned) {
+                if (($identity['ticket_owner'] ?? null) !== $identity['owner']) {
+                    $identity['ticket'] = \Illuminate\Support\Facades\Crypt::encryptString(json_encode([
+                        'actor' => $identity['actor'], 'patient' => $identity['patient'], 'owner' => $identity['owner'],
+                    ], JSON_THROW_ON_ERROR));
+                    $identity['ticket_owner'] = $identity['owner'];
+                }
+                $this->dispensingResumeTicket = $identity['ticket'];
                 $identity['ever_owned'] = true;
                 $identity['owned_at'] = $identity['owned_at'] ?? microtime(true);
                 session(['dispensing-claims.' . $this->dispensingClaimId() => $identity]);
@@ -217,9 +240,11 @@ trait HasDispensingClaim
 
     protected function requireDispensingClaim(array $orderKeys = [])
     {
+        $saved = session('dispensing-claims.' . $this->dispensingClaimId());
+        if ($saved['released'] ?? false) { $this->dispensingBlocked = true; return false; }
         // Never trust the public UI flag. Recheck ownership under a request-long
         // file guard before every mutation, including directly invoked methods.
-        if (!$this->checkDispensingClaim(false)) return false;
+        if (!$this->checkDispensingClaim(true)) return false;
         if ($orderKeys) {
             $keys = array_values(array_unique(array_map(function ($key) { return trim((string) $key, "'\""); }, $orderKeys)));
             $patients = \Illuminate\Support\Facades\DB::connection('hospital')->table('hospital.dbo.hrxo')->whereIn('docointkey', $keys)->pluck('hpercode')->all();

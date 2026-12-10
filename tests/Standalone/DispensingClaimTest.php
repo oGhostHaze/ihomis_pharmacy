@@ -7,6 +7,17 @@ namespace Illuminate\Validation {
     }
 }
 namespace Illuminate\Support\Facades {
+    class Crypt {
+        public static function encryptString($value) {
+            $data = base64_encode($value);
+            return $data . '.' . hash_hmac('sha256', $data, 'isolated-test-key');
+        }
+        public static function decryptString($value) {
+            $parts = explode('.', $value, 2);
+            if (count($parts) !== 2 || !hash_equals(hash_hmac('sha256', $parts[0], 'isolated-test-key'), $parts[1])) throw new \RuntimeException('Invalid test ticket');
+            return base64_decode($parts[0], true);
+        }
+    }
     class DB {
         public static $orders = [], $prescriptions = [], $transactions = 0;
         public static function connection($name) { return new \ChargeConnectionDouble; }
@@ -396,6 +407,40 @@ namespace {
         ownershipCheck($blockedForm->writes === 0, 'Reset cannot authorize a blocked tab');
         $blockedForm->dehydrate();
         $claimTestActor = 'user-a';
+
+        $claimTestService = $first;
+        $ticketOwner = new ClaimScreenDouble('ticket-owner', 'ticket-patient');
+        $ticketOwner->enter();
+        $ticket = $ticketOwner->dispensingResumeTicket;
+        ownershipCheck(is_string($ticket) && $ticket !== '', 'Owned tabs must receive a recovery ticket');
+        $ticketOwner->resetArrayForm();
+        ownershipCheck($ticketOwner->dispensingResumeTicket === $ticket, 'Form reset must preserve the recovery ticket');
+        $ticketOwner->dehydrate();
+        unset($claimTestSession['dispensing-claims.ticket-owner']);
+        $claimTestService = $second;
+        $ticketReload = new ClaimScreenDouble('ticket-reloaded', 'ticket-patient');
+        $ticketReload->enter();
+        ownershipCheck($ticketReload->resumeDispensingTicket($ticket), 'Refresh must restore ownership without the prior component session entry');
+        ownershipCheck($ticketReload->dispensingResumeTicket !== $ticket, 'Refresh must rotate the recovery ticket');
+        $ticketReload->dehydrate();
+        $ticketReplayer = new ClaimScreenDouble('ticket-replayer', 'ticket-patient');
+        $ticketReplayer->enter();
+        ownershipCheck(!$ticketReplayer->resumeDispensingTicket($ticket), 'Old refresh tickets must not be replayable');
+        ownershipCheck(!$ticketReplayer->resumeDispensingTicket($ticket . 'tampered'), 'Tampered tickets must fail closed');
+        $ticketReplayer->dehydrate();
+        $claimTestActor = 'different-user';
+        $foreignTicket = new ClaimScreenDouble('foreign-ticket', 'ticket-patient');
+        $foreignTicket->enter();
+        ownershipCheck(!$foreignTicket->resumeDispensingTicket($ticketReload->dispensingResumeTicket), 'Tickets must not transfer access to another actor');
+        $foreignTicket->dehydrate();
+        $claimTestActor = 'user-a';
+        $claimTestService = $first;
+        $expiredAction = new ClaimScreenDouble('idle-action-owner', 'idle-action-patient');
+        $expiredAction->enter(); $expiredAction->dehydrate();
+        $now += 121;
+        $expiredAction->mutate();
+        ownershipCheck($expiredAction->writes === 1, 'With no polling an idle tab must safely revalidate and acquire free access on action');
+        $expiredAction->dehydrate();
 
         file_put_contents($directory . DIRECTORY_SEPARATOR . hash('sha256', 'CORRUPT') . '.json', 'invalid-json');
         ownershipFailure(function () use ($first) { $first->claim('corrupt', 'tab', true); });

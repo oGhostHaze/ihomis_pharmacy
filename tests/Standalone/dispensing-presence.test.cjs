@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../resources/views/livewire/pharmacy/dispensing/ownership-script.blade.php'), 'utf8');
+const ownershipView = fs.readFileSync(path.join(__dirname, '../../resources/views/livewire/pharmacy/dispensing/ownership.blade.php'), 'utf8');
+assert(!source.includes('setInterval('), 'Ownership presence must not run timed polling');
+assert(!ownershipView.includes('wire:poll'), 'Ownership view must not poll Livewire');
 const channels = new Map(), timers = new Map(), storage = new Map();
 let sequence = 0;
 class Channel {
@@ -18,13 +21,15 @@ class Channel {
 const context = {
     window: {addEventListener(){}, removeEventListener(){}}, BroadcastChannel: Channel,
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
+    sessionStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
+    performance: {getEntriesByType: () => [{type: 'reload'}]},
     setTimeout: fn => { const id = ++sequence; timers.set(id, fn); return id; },
     clearTimeout: id => timers.delete(id), setInterval: () => ++sequence, clearInterval(){},
 };
 vm.createContext(context);
 vm.runInContext(source.match(/<script>([\s\S]*?)<\/script>/)[1], context);
 function tab(id, blocked, predecessor = 'owner') {
-    const element = {dataset: {claimComponent: id, claimPresence: 'patient', claimPredecessors: JSON.stringify([predecessor])}};
+    const element = {dataset: {claimComponent: id, claimPresence: 'patient', claimStorage: 'component:' + id, claimPredecessors: JSON.stringify([predecessor])}};
     const calls = [];
     const wire = {dispensingBlocked: blocked, async call(method, previous) {
         calls.push([method, previous]); wire.dispensingBlocked = false; return true;
@@ -86,5 +91,16 @@ async function flush() {
     unavailable.component.init(); await flush();
     assert.equal(unavailable.calls.length, 0, 'Unsupported browser must fall back to server expiry, not takeover');
     context.BroadcastChannel = saved;
-    console.log('PASS: live-owner exclusion, automatic close/single-tab recovery, observed-token targeting, disposal and unsupported-browser fallback.');
+    storage.clear();
+    storage.set('dispensing-ticket:patient', 'signed-prior-ticket');
+    const reload = tab('reloaded', true);
+    reload.wire.call = async (method, ticket) => {
+        reload.calls.push([method, ticket]); reload.wire.dispensingBlocked = false;
+        reload.wire.dispensingResumeTicket = 'signed-new-ticket'; return true;
+    };
+    await reload.component.restore();
+    assert.deepEqual(reload.calls, [['resumeDispensingTicket', 'signed-prior-ticket']], 'Refresh should restore directly from its signed ticket');
+    assert.equal(storage.get('dispensing-ticket:patient'), 'signed-new-ticket', 'Successful handoff must persist the rotated ticket');
+    reload.component.destroy();
+    console.log('PASS: no polling, signed-ticket refresh, live-owner exclusion, close/single-tab recovery, disposal and unsupported-browser fallback.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

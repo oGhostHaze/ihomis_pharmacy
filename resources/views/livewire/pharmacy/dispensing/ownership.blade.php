@@ -1,26 +1,12 @@
 @include('livewire.pharmacy.dispensing.ownership-script')
-<div wire:poll.30s="refreshDispensingClaim"
+<div
     data-claim-presence="{{ hash('sha256', (string) auth()->id() . ':' . (string) $hpercode) }}"
     data-claim-predecessors="{{ json_encode($dispensingClaimPredecessors) }}"
     data-claim-component="{{ $this->id }}"
     data-claim-storage="dispensing-claim:{{ hash('sha256', (string) auth()->id() . ':' . (string) $hpercode . ':' . (string) $enccode) }}"
-    x-data="dispensingOwnership($el, $wire)" x-effect="if (!$wire.dispensingBlocked) { remember(); try { sessionStorage.setItem($el.dataset.claimStorage, $el.dataset.claimComponent); } catch (error) {} }"
-    x-init="
-        try {
-            const key = $el.dataset.claimStorage;
-            const previous = sessionStorage.getItem(key);
-            const current = $el.dataset.claimComponent;
-            const navigation = performance.getEntriesByType('navigation')[0];
-            if (previous &amp;&amp; previous !== current &amp;&amp; navigation?.type === 'reload') {
-                // Keep the predecessor until the server confirms the handoff.
-                $wire.call('resumeDispensingClaim', previous).then(owned => {
-                    if (owned) sessionStorage.setItem(key, current);
-                }).catch(() => {});
-            } else if (!$wire.dispensingBlocked) {
-                sessionStorage.setItem(key, current);
-            }
-        } catch (error) { /* Storage unavailable: explicit retry works after lease expiry. */ }
-    ">
+    data-claim-ticket="{{ $dispensingResumeTicket }}"
+    x-data="dispensingOwnership($el, $wire)" x-effect="if (!$wire.dispensingBlocked) remember()"
+    x-init="restore()">
     @if ($hpercode && $dispensingBlocked)
         <p x-show="!conflictVisible &amp;&amp; !$wire.dispensingForeignClaim" class="text-sm text-base-content" role="status" aria-live="polite">
             Checking dispensing access…

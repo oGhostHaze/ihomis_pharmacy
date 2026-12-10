@@ -2,7 +2,7 @@
 <script>
 window.dispensingOwnership = function (element, wire) {
     return {
-        channel: null, timer: null, waiting: null, leaveHandler: null, restoreHandler: null,
+        channel: null, waiting: null, leaveHandler: null, restoreHandler: null, focusHandler: null,
         busy: false, alive: false, request: '', cursor: 0, disposed: false,
         conflictVisible: false,
         accessReady: false,
@@ -32,9 +32,23 @@ window.dispensingOwnership = function (element, wire) {
                     };
                     window.addEventListener('pageshow', this.restoreHandler);
                 }
-                this.timer = setInterval(() => this.check(), 5000);
+                this.focusHandler = () => this.check();
+                window.addEventListener('focus', this.focusHandler);
                 this.check();
             } catch (error) { this.accessReady = true; this.stop(); }
+        },
+        async restore() {
+            try {
+                const navigation = performance.getEntriesByType('navigation')[0];
+                if (navigation?.type === 'reload' || navigation?.type === 'back_forward') {
+                    const ticket = sessionStorage.getItem('dispensing-ticket:' + element.dataset.claimPresence);
+                    if (ticket && await wire.call('resumeDispensingTicket', ticket)) { this.remember(); return; }
+                    const previous = sessionStorage.getItem(element.dataset.claimStorage);
+                    if (previous && previous !== element.dataset.claimComponent
+                        && await wire.call('resumeDispensingClaim', previous)) { this.remember(); return; }
+                }
+                this.remember();
+            } catch (error) { /* Action-time ownership checks still protect writes. */ }
         },
         check() {
             if (element.isConnected === false) { this.stop(); return; }
@@ -71,11 +85,15 @@ window.dispensingOwnership = function (element, wire) {
             try {
                 localStorage.setItem('dispensing-owner:' + element.dataset.claimPresence, element.dataset.claimComponent);
             } catch (error) {}
+            try {
+                sessionStorage.setItem(element.dataset.claimStorage, element.dataset.claimComponent);
+                const ticket = wire.dispensingResumeTicket || element.dataset.claimTicket;
+                if (ticket) sessionStorage.setItem('dispensing-ticket:' + element.dataset.claimPresence, ticket);
+            } catch (error) {}
         },
         stop() {
             if (this.disposed) return;
             this.disposed = true;
-            clearInterval(this.timer);
             clearTimeout(this.waiting);
             this.busy = false;
             if (this.channel) {
@@ -84,6 +102,7 @@ window.dispensingOwnership = function (element, wire) {
                 this.channel = null;
             }
             if (this.leaveHandler) window.removeEventListener('pagehide', this.leaveHandler);
+            if (this.focusHandler) window.removeEventListener('focus', this.focusHandler);
         },
         destroy() {
             this.stop();
