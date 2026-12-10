@@ -123,13 +123,15 @@ class DispensingClaim
             foreach ($patients as $patient) {
                 $key = $this->key($patient);
                 $existing = $this->owners[$key] ?? null;
-                $owner = $existing ?: bin2hex(random_bytes(32));
+                $actor = function_exists('auth') ? auth()->id() : null;
+                $principal = $actor !== null && (string) $actor !== '' ? 'pharmacy-user:' . hash('sha256', (string) $actor) : null;
+                $owner = $existing ?: ($principal ?: bin2hex(random_bytes(32)));
                 if (!$this->claim($patient, $owner, $existing === null)) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'dispensing' => 'A selected patient is already being dispensed in another tab or by another user. No processing was started.',
                     ]);
                 }
-                if ($existing === null) $temporary[$patient] = $owner;
+                if ($existing === null && $principal === null) $temporary[$patient] = $owner;
             }
             return $operation();
         } finally {

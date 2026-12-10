@@ -93,7 +93,7 @@ class ProtectSubmissions
                             $data['effects']['submissionReturns'][hash('sha256', json_encode($update))] = $data['effects']['returns'][$id];
                         }
                     }
-                    $response->setContent(json_encode($data, JSON_THROW_ON_ERROR));
+                    $response->setContent(\App\Support\SubmissionResponse::encode($response->getContent(), $data));
                 }
             }
             return $response;
@@ -121,7 +121,7 @@ class ProtectSubmissions
                     return $returns[array_search($call, $unique, true)] ?? null;
                 }, $component['calls'] ?? []);
             }
-            if (is_array($data)) $response->setContent(json_encode($data, JSON_THROW_ON_ERROR));
+            if (is_array($data)) $response->setContent(\App\Support\SubmissionResponse::encode($response->getContent(), $data));
         }
         return $response;
     }

@@ -2,31 +2,13 @@
 
 ## Dispensing ownership
 
-Adding ordinary stock items or prescription items clears only form inputs. It preserves dispensing ownership, the patient/encounter and any linked queue, so the owning tab can continue without recovering or refreshing access. All broad form resets share this preservation rule; quantity, remarks and search-only resets remain targeted. On page initialization, ownership checks run quietly before a conflict overlay can appear.
+The dispensing page no longer displays an access-blocking modal, an inline access warning or a Check access button. Server-side ownership checks still prevent conflicting order changes. Access is checked when opening the encounter, during background polling and before an order change. Background checks never repeat a charge, issuance or return.
 
-Ownership heartbeat and automatic recovery requests run in the background; they do not reload the browser page. Responses with unchanged access state skip Livewire rendering. Access changes update the interface. Explicit hrxo update/read lock hints have been removed from ownership-protected issuance, returns and UDDDS order reads. Patient ownership and order-status checks remain enforced; atomic stock deductions, stock-row/medicine coordination, transactions and legacy global inventory gates remain where applicable. SQL Server still takes automatic locks for writes to hrxo, hrxoissue and hrxoreturn.
+Use **Finish dispensing** when done to release ownership. To continue after finishing, reopen the encounter. Another user can continue once ownership is released or expires; an active request cannot be interrupted.
 
-An unresolved same-login claim now shows only **Checking dispensing access…**, without dimming or blocking the page with a modal. Recovery runs automatically. The conflict overlay appears when a separate responsive owner tab is detected or the server finds an active claim outside this login session. Order mutations still require verified ownership while checking. Detached/cached page instances do not count as live tabs. Heartbeats redraw the page only when the access state changes.
+Adding ordinary stock items or prescription items preserves the patient/encounter, ownership and linked queue while clearing form inputs. Unchanged background ownership checks do not redraw the page.
 
-Automatic recovery now checks for an owning tab using browser tab messages. When only the current tab remains, or the owning tab closes, it attempts a fenced transfer of the old same-login claim within approximately 2-8 seconds, without clicking Recover my access. A responding owner prevents transfer. Each transfer checks the exact previous token; competing recovery attempts cannot replay it. An old or suspended page loses write permission if its claim is transferred.
-
-This faster recovery works within the same browser origin and login session when BroadcastChannel is available. Other origins/sessions and unsupported browsers retain the two-minute expiry fallback. A running server request cannot be interrupted. Deliberately finished access stays released until explicitly resumed.
-
-If only your current tab remains but access is blocked, choose **Recover my access**. It first retries normal access, then can replace a matching older tab's claim from this login session without waiting for expiry. The older tab loses permission to write. Recovery cannot override another user's/session's claim or interrupt a request that is still processing. No charging, issuance or return is automatically repeated.
-
-After confirming charging, the satellite reserves a print window and loads the charge slip after charging succeeds. If popups are blocked or that window was closed, use **Open charge slip** in the success message. A failed attempt closes the waiting window. Verify order status before retrying an unconfirmed charge. Main PDIMS opens its in-page charge-slip preview after the processing dialog finishes.
-
-Opening a patient's dispensing encounter claims dispensing access for that browser tab. Other tabs and users see **Dispensing unavailable** and cannot charge, issue, return, or edit that patient's orders. Ownership covers the patient across encounters, including Walk-In and MGH links.
-
-Use **Finish dispensing** when done to release access immediately. In another tab, choose **Retry access** after the original tab finishes. Closing or disconnecting a tab releases idle ownership after two minutes without a successful heartbeat. An active server request retains its guard until processing ends, even if it runs longer than two minutes. A stale tab must explicitly retry before writing again.
-
-Refreshing the owning tab hands access to its new page using a one-time token replacement. Refreshing a blocked tab does not take access from the owner. If the previous request is still running, choose **Retry access** after it finishes. Tabs opened before this fix have no saved refresh identity: stop refreshing, allow two minutes without the old owner renewing, then retry in one tab.
-
-The page renews ownership every 30 seconds. Background tabs or a sleeping computer may stop renewing; refresh the order list after regaining access. Ownership rejection does not automatically retry a charge or issuance.
-
-Blocked tabs now automatically recover released or expired access on their next heartbeat. An abandoned claim can take two minutes after its last renewal plus the next heartbeat to recover. Active owners remain protected. Finish dispensing stays released until Retry access is selected. Refresh handoff preserves the previous identity until the server confirms success, including across failed network requests.
-
-Normal charging no longer takes the global inventory application lock. It validates selected orders against the claimed patient and uses a short billing transaction. Issuance, returns, and stock protection still retain their existing database safeguards. UDDDS charge/issue batches check every selected patient's ownership before starting their mutation transaction; a claimed patient blocks the batch.
+After charging, use the charge slip that opens on success. If the satellite print window is blocked or closed, use **Open charge slip** in the success message. Main PDIMS opens its in-page charge-slip preview. Verify order status before retrying an unconfirmed charge.
 
 ## Shared claim storage
 
