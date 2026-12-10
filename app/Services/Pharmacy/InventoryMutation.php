@@ -7,6 +7,24 @@ use Illuminate\Support\Facades\DB;
 /** Coordinates inventory writers in both applications, including legacy batch/log updates. */
 class InventoryMutation
 {
+    /** Billing changes only: ownership replaces the global inventory gate. */
+    public function runCharging(array $keys, $patient, callable $operation, ?callable $progress = null)
+    {
+        $keys = array_values(array_unique(array_map(function ($key) { return trim((string) $key, "'\""); }, $keys)));
+        $patients = DB::connection('hospital')->table('hospital.dbo.hrxo')->whereIn('docointkey', $keys)->pluck('hpercode')->all();
+        if (!$keys || count($patients) !== count($keys) || count(array_filter($patients, function ($value) use ($patient) { return trim((string) $value) !== trim((string) $patient); }))) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Selected orders do not match this patient. Refresh the orders.']);
+        }
+        return app(DispensingClaim::class)->forPatients([$patient], function () use ($operation, $progress) {
+            return DB::connection('hospital')->transaction(function () use ($operation, $progress) {
+                if ($progress) $progress('acquired');
+                $result = $operation();
+                if ($progress) $progress('committing');
+                return $result;
+            });
+        });
+    }
+
     /** Order locks prevent a second request from replaying a completed issuance. */
     public function runForOrders(array $keys, callable $operation, ?callable $progress = null)
     {

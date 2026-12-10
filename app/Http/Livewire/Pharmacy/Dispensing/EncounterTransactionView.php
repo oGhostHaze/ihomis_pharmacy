@@ -27,6 +27,7 @@ use App\Services\Pharmacy\UdddsService;
 class EncounterTransactionView extends Component
 {
     use LivewireAlert;
+    use \App\Support\HasDispensingClaim;
 
     protected $listeners = ['charge_items', 'issue_order', 'add_item', 'return_issued', 'add_prescribed_item', 'delete_item', 'deactivate_rx', 'update_qty', 'remove_from_uddds', 'enroll_in_uddds'];
 
@@ -247,6 +248,7 @@ class EncounterTransactionView extends Component
                 ->get();
         }
         // $this->departments = Department::where('deptstat', 'A')->get();
+        $this->startDispensingClaim();
     }
 
     protected function isDischargeEncounter($enccode)
@@ -383,7 +385,8 @@ class EncounterTransactionView extends Component
 
     public function charge_items()
     {
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () {
+        if (!$this->requireDispensingClaim()) return;
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runCharging($this->selected_items, $this->hpercode, function () {
             return $this->perform_charge_items();
         });
     }
@@ -415,6 +418,7 @@ class EncounterTransactionView extends Component
 
     public function issue_order($bnb = null)
     {
+        if (!$this->requireDispensingClaim($this->selected_items)) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders($this->selected_items, function () use ($bnb) {
             return $this->perform_issue_order($bnb);
         });
@@ -578,7 +582,7 @@ class EncounterTransactionView extends Component
         }
     }
 
-    public function log_hrxoissue($docointkey, $enccode, $hpercode, $dmdcomb, $dmdctr, $pchrgqty, $employeeid, $orderfrom, $pcchrgcod, $pchrgup, $ris, $prescription_data_id, $date, $dmdprdte)
+    private function log_hrxoissue($docointkey, $enccode, $hpercode, $dmdcomb, $dmdctr, $pchrgqty, $employeeid, $orderfrom, $pcchrgcod, $pchrgup, $ris, $prescription_data_id, $date, $dmdprdte)
     {
         if ($prescription_data_id) {
             PrescriptionDataIssued::on('hospital')->create([
@@ -643,7 +647,7 @@ class EncounterTransactionView extends Component
         // ]);
     }
 
-    public function log_stock_issue($stock_id, $docointkey, $dmdcomb, $dmdctr, $loc_code, $chrgcode, $exp_date, $trans_qty, $unit_price, $pcchrgamt, $user_id, $hpercode, $enccode, $toecode, $pcchrgcod, $tag, $ris, $dmdprdte, $retail_price, $concat, $stock_date, $date, $active_consumption, $unit_cost)
+    private function log_stock_issue($stock_id, $docointkey, $dmdcomb, $dmdctr, $loc_code, $chrgcode, $exp_date, $trans_qty, $unit_price, $pcchrgamt, $user_id, $hpercode, $enccode, $toecode, $pcchrgcod, $tag, $ris, $dmdprdte, $retail_price, $concat, $stock_date, $date, $active_consumption, $unit_cost)
     {
         $issued_drug = DrugStockIssue::create([
             'stock_id' => $stock_id,
@@ -732,6 +736,7 @@ class EncounterTransactionView extends Component
 
     public function add_item($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType = null, $udddsStart = null, $udddsEnd = null, $qty = null, $price = null, $remarks = null, $intervalDays = 1)
     {
+        if (!$this->requireDispensingClaim()) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType, $udddsStart, $udddsEnd, $qty, $price, $remarks, $intervalDays) {
             return $this->perform_add_item($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType, $udddsStart, $udddsEnd, $qty, $price, $remarks, $intervalDays);
         });
@@ -852,6 +857,7 @@ class EncounterTransactionView extends Component
 
     public function delete_item()
     {
+        if (!$this->requireDispensingClaim($this->selected_items)) return;
         $selectedItems = implode(',', array_map(function ($item) {
             return $item;
         }, $this->selected_items));
@@ -865,6 +871,7 @@ class EncounterTransactionView extends Component
 
     public function return_issued(DrugOrder $item)
     {
+        if (!$this->requireDispensingClaim([$item->docointkey])) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($item) {
             return $this->perform_return_issued($item);
         });
@@ -1001,6 +1008,7 @@ class EncounterTransactionView extends Component
 
     public function add_prescribed_item($dmdcomb, $dmdctr)
     {
+        if (!$this->requireDispensingPrescription($this->rx_id)) return;
         $rx_id = $this->rx_id;
         $empid = $this->empid;
         if (!$this->isInpatientUdddsEncounter()) {
@@ -1118,6 +1126,7 @@ class EncounterTransactionView extends Component
 
     public function update_remarks()
     {
+        if (!$this->requireDispensingClaim([$this->selected_remarks])) return;
         $this->validate(['selected_remarks' => ['required'], 'new_remarks' => ['nullable', 'string', 'max:255']]);
         $rxo = DrugOrder::find($this->selected_remarks);
         $rxo->remarks = $this->new_remarks;
@@ -1138,6 +1147,7 @@ class EncounterTransactionView extends Component
 
     public function deactivate_rx($rx_id)
     {
+        if (!$this->requireDispensingPrescription($rx_id)) return;
         $data = PrescriptionData::find($rx_id);
         $data->stat = 'I';
         $data->addtl_remarks = $this->adttl_remarks;
@@ -1147,6 +1157,7 @@ class EncounterTransactionView extends Component
 
     public function update_qty($docointkey)
     {
+        if (!$this->requireDispensingClaim([$docointkey])) return;
         return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($docointkey) {
             return $this->perform_update_qty($docointkey);
         });
@@ -1168,12 +1179,14 @@ class EncounterTransactionView extends Component
 
     public function remove_from_uddds($docointkey)
     {
+        if (!$this->requireDispensingClaim([$docointkey])) return;
         $result = app(UdddsService::class)->removeFromUddds($docointkey);
         $this->alert($result['ok'] ? 'success' : 'error', $result['message']);
     }
 
     public function enroll_in_uddds($docointkey, $orderType = 'BASIC', $startDate = null, $endDate = null, $intervalDays = 1)
     {
+        if (!$this->requireDispensingClaim([$docointkey])) return;
         if (!$this->isInpatientUdddsEncounter()) {
             $this->alert('error', 'UDDDS is only available for inpatient (ADM) encounters.');
             return;

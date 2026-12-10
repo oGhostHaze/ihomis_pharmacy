@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-10
+
+### Errors and fixes
+
+- Fixed Leave dispensing opening a nonexistent dashboard URL by using the application's named dashboard route.
+
+- Fixed the competing-tab dispensing warning disappearing on refresh. A single soft backdrop and compact dialog now render directly from the blocked state, without legacy modal styles or JavaScript opening logic.
+
+- Dispensing now claims patient access per tab, blocks competing tabs/users with a retry dialog, and offers Finish dispensing with recovery after idle expiry. Normal charging no longer takes the global inventory lock; stock safeguards remain in place. UDDDS charge/issue batches honor active patient claims.
+
 ## 2026-12-09
 
 ### Errors and fixes

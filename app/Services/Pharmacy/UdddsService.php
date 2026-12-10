@@ -898,14 +898,17 @@ class UdddsService
         if ($problem = $this->validateProcessingSchedule($docointkeys)) {
             return ['ok' => false, 'message' => $problem, 'pcchrgcods' => []];
         }
-        $inventory = app(InventoryMutation::class);
-        // Alternate-fund/replacement planning still uses the legacy exclusive gate.
-        $runner = array_filter($fallbacks) || array_filter($replacements) ? 'run' : 'runForOrders';
-        $arguments = $runner === 'runForOrders' ? [$docointkeys] : [];
-        $arguments[] = function () use ($docointkeys, $locationId, $actor, $fallbacks, $replacements) {
-            return $this->perform_chargeAndIssue($docointkeys, $locationId, $actor, $fallbacks, $replacements);
-        };
-        return $inventory->$runner(...$arguments);
+        $patients = DB::connection('hospital')->table('hospital.dbo.hrxo')->whereIn('docointkey', $docointkeys)->pluck('hpercode')->all();
+        return app(DispensingClaim::class)->forPatients($patients, function () use ($docointkeys, $locationId, $actor, $fallbacks, $replacements) {
+            $inventory = app(InventoryMutation::class);
+            // Alternate-fund/replacement planning still uses the legacy exclusive gate.
+            $runner = array_filter($fallbacks) || array_filter($replacements) ? 'run' : 'runForOrders';
+            $arguments = $runner === 'runForOrders' ? [$docointkeys] : [];
+            $arguments[] = function () use ($docointkeys, $locationId, $actor, $fallbacks, $replacements) {
+                return $this->perform_chargeAndIssue($docointkeys, $locationId, $actor, $fallbacks, $replacements);
+            };
+            return $inventory->$runner(...$arguments);
+        });
     }
 
     private function perform_chargeAndIssue(array $docointkeys, $locationId, array $actor, array $fallbacks = [], array $replacements = [])

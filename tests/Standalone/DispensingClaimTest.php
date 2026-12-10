@@ -1,0 +1,196 @@
+<?php
+
+// Pure PHP and temporary files only: no autoloader, Laravel, PDO or database.
+namespace Illuminate\Validation {
+    class ValidationException extends \RuntimeException {
+        public static function withMessages($messages) { return new self(json_encode($messages)); }
+    }
+}
+namespace Illuminate\Support\Facades {
+    class DB {
+        public static $orders = [], $prescriptions = [], $transactions = 0;
+        public static function connection($name) { return new \ChargeConnectionDouble; }
+    }
+}
+namespace {
+    require dirname(__DIR__, 2) . '/app/Services/Pharmacy/DispensingClaim.php';
+    require dirname(__DIR__, 2) . '/app/Support/HasDispensingClaim.php';
+    require dirname(__DIR__, 2) . '/app/Services/Pharmacy/InventoryMutation.php';
+    use App\Services\Pharmacy\DispensingClaim;
+
+    function ownershipCheck($condition, $message) {
+        if (!$condition) throw new \RuntimeException($message);
+    }
+    function ownershipFailure(callable $operation) {
+        try { $operation(); } catch (\Throwable $error) { return; }
+        throw new \RuntimeException('Expected failure');
+    }
+    $claimTestSession = [];
+    $claimTestService = null;
+    $claimTestActor = 'user-a';
+    function auth() {
+        return new class { public function id() { global $claimTestActor; return $claimTestActor; } };
+    }
+    function session($value) {
+        global $claimTestSession;
+        if (is_array($value)) { $claimTestSession = array_merge($claimTestSession, $value); return; }
+        return $claimTestSession[$value] ?? null;
+    }
+    function app($class) {
+        global $claimTestService;
+        ownershipCheck($class === DispensingClaim::class, 'Unexpected application dependency');
+        return $claimTestService;
+    }
+    function report($error) {}
+    class ChargeConnectionDouble {
+        private $keys = [];
+        private $filters = [];
+        public function table($name) { ownershipCheck(in_array($name, ['hospital.dbo.hrxo', 'webapp.dbo.prescription_data as data']), 'Unexpected table'); return $this; }
+        public function join(...$arguments) { return $this; }
+        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        public function exists() {
+            return (\Illuminate\Support\Facades\DB::$prescriptions[$this->filters['data.id']] ?? null) === $this->filters['encounter.hpercode'];
+        }
+        public function whereIn($column, $keys) { $this->keys = $keys; return $this; }
+        public function pluck($column) {
+            ownershipCheck($column === 'hpercode', 'Expected patient lookup');
+            $rows = array_values(array_intersect_key(\Illuminate\Support\Facades\DB::$orders, array_flip($this->keys)));
+            return new class($rows) {
+                private $rows;
+                public function __construct($rows) { $this->rows = $rows; }
+                public function all() { return $this->rows; }
+            };
+        }
+        public function transaction($operation) { \Illuminate\Support\Facades\DB::$transactions++; return $operation(); }
+        public function selectOne() { throw new \RuntimeException('Charging must not acquire an SQL application lock'); }
+    }
+    class ClaimScreenDouble {
+        use \App\Support\HasDispensingClaim;
+        public $id, $hpercode, $enccode, $writes = 0;
+        public function __construct($id, $patient) { $this->id = $id; $this->hpercode = $patient; $this->enccode = 'signed-encounter-' . $patient; }
+        public function enter() { $this->startDispensingClaim(); }
+        public function mutate() { if (!$this->requireDispensingClaim()) return; $this->writes++; }
+        public function mutateOrder($key) { if (!$this->requireDispensingClaim([$key])) return; $this->writes++; }
+        public function mutatePrescription($id) { if (!$this->requireDispensingPrescription($id)) return; $this->writes++; }
+    }
+
+    $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dispensing-claim-test-' . bin2hex(random_bytes(8));
+    $now = 1000;
+    $clock = function () use (&$now) { return $now; };
+    $first = new DispensingClaim($directory, 120, $clock);
+    $second = new DispensingClaim($directory, 120, $clock);
+    try {
+        ownershipCheck($first->claim('patient-a', 'tab-a', true), 'First tab must acquire ownership');
+        ownershipCheck(!$second->claim('patient-a', 'tab-b', true), 'Second tab must not enter an active request');
+        ownershipCheck($second->claim('patient-b', 'tab-b', true), 'Different patients must remain concurrent');
+        $second->close();
+        $now += 200;
+        ownershipCheck(!$second->claim('patient-a', 'tab-b', true), 'Expiry must not admit another writer during an active request');
+        ownershipCheck($first->claim('patient-a', 'tab-a'), 'The guarded writer must remain valid after nominal expiry');
+        $first->close();
+        ownershipCheck(!$second->claim('patient-a', 'tab-b', true), 'Closing a request must retain its logical ownership');
+        ownershipCheck(!$second->release('patient-a', 'tab-b'), 'A different owner must not release a claim');
+        $now += 121;
+        ownershipCheck($second->claim('patient-a', 'tab-b', true), 'Expired idle ownership must be recoverable');
+        $second->close();
+        ownershipCheck(!$first->claim('patient-a', 'tab-a'), 'A stale tab must not resume writing');
+        ownershipCheck($second->release('patient-a', 'tab-b'), 'Current owner must be able to finish');
+        ownershipCheck($first->claim('patient-a', 'tab-a', true), 'Explicit retry must reacquire released ownership');
+        $first->close();
+
+        // All patients in a batch are claimed before its callback starts.
+        $executed = false;
+        ownershipFailure(function () use ($second, &$executed) {
+            $second->forPatients(['patient-0', 'patient-a'], function () use (&$executed) { $executed = true; });
+        });
+        ownershipCheck(!$executed && $first->claim('patient-0', 'probe', true), 'Failed batch must release its earlier temporary claims');
+        $first->release('patient-0', 'probe');
+        ownershipFailure(function () use ($second) {
+            $second->forPatients(['patient-c'], function () { throw new \RuntimeException('Simulated processing failure'); });
+        });
+        ownershipCheck($first->claim('patient-c', 'probe', true), 'Failed callbacks must release temporary ownership');
+        $first->release('patient-c', 'probe');
+
+        $claimTestService = $first;
+        $screenA = new ClaimScreenDouble('component-a', 'screen-patient');
+        $screenA->enter();
+        ownershipCheck(!$screenA->dispensingBlocked, 'Owner screen must be enabled');
+        $screenA->dehydrate();
+        $claimTestService = $second;
+        $screenB = new ClaimScreenDouble('component-b', 'screen-patient');
+        $screenB->enter();
+        ownershipCheck($screenB->dispensingBlocked, 'Competing screen must display the conflict dialog');
+        $screenB->dispensingBlocked = false;
+        $screenB->mutate();
+        ownershipCheck($screenB->writes === 0 && $screenB->dispensingBlocked, 'Tampering with UI state must not authorize writes');
+        $claimTestService = $first;
+        $screenA->mutate();
+        ownershipCheck($screenA->writes === 1, 'Owner write must succeed');
+        $screenA->finishDispensing();
+        $screenA->mutate();
+        ownershipCheck($screenA->writes === 1, 'Released tabs must not continue writing');
+        $claimTestService = $second;
+        $screenB->claimDispensing();
+        $screenB->mutate();
+        ownershipCheck($screenB->writes === 1, 'Explicit retry must allow the new owner to work');
+        $screenB->hpercode = 'another-patient';
+        $screenB->mutate();
+        ownershipCheck($screenB->writes === 1 && $screenB->dispensingBlocked, 'Changing the public patient must fail closed');
+        $screenB->dehydrate();
+
+        // Verify Livewire 3 identity access independently of Livewire 2's public id.
+        $claimTestService = $first;
+        $screenV3 = new class('unused', 'v3-patient') extends ClaimScreenDouble {
+            public function getId() { return 'livewire-3-component'; }
+        };
+        $screenV3->enter();
+        $screenV3->mutate();
+        ownershipCheck($screenV3->writes === 1, 'Livewire 3 identity adaptation failed');
+        $claimTestActor = 'user-b';
+        $screenV3->mutate();
+        ownershipCheck($screenV3->writes === 1 && $screenV3->dispensingBlocked, 'An authentication change must not inherit the prior user ownership');
+        $screenV3->dehydrate();
+
+        $claimTestActor = 'user-a';
+        $claimTestService = $first;
+        \Illuminate\Support\Facades\DB::$orders = ['charge-a' => 'billing-patient', 'charge-b' => 'other-patient'];
+        $inventory = new \App\Services\Pharmacy\InventoryMutation;
+        $charges = 0;
+        $inventory->runCharging(["'charge-a'"], 'billing-patient', function () use (&$charges) { $charges++; });
+        ownershipFailure(function () use ($inventory, &$charges) {
+            $inventory->runCharging(['charge-b'], 'billing-patient', function () use (&$charges) { $charges++; });
+        });
+        ownershipFailure(function () use ($inventory, &$charges) {
+            $inventory->runCharging(['missing'], 'billing-patient', function () use (&$charges) { $charges++; });
+        });
+        ownershipCheck($charges === 1 && \Illuminate\Support\Facades\DB::$transactions === 1, 'Charging must validate patient ownership before a short transaction');
+        ownershipCheck($second->claim('billing-patient', 'competing-screen', true), 'Competing owner fixture failed');
+        $second->close();
+        ownershipFailure(function () use ($inventory, &$charges) {
+            $inventory->runCharging(['charge-a'], 'billing-patient', function () use (&$charges) { $charges++; });
+        });
+        ownershipCheck($charges === 1 && \Illuminate\Support\Facades\DB::$transactions === 1, 'Claim conflict must stop charging before its transaction');
+
+        $targets = new ClaimScreenDouble('target-component', 'target-patient');
+        $targets->enter();
+        \Illuminate\Support\Facades\DB::$orders = ['own-order' => 'target-patient', 'foreign-order' => 'other-patient'];
+        $targets->mutateOrder('foreign-order');
+        ownershipCheck($targets->writes === 0 && $targets->dispensingBlocked, 'Foreign order must not be editable');
+        $targets->mutateOrder('own-order');
+        ownershipCheck($targets->writes === 1, 'Owned patient order must remain editable');
+        \Illuminate\Support\Facades\DB::$prescriptions = [1 => 'target-patient', 2 => 'other-patient'];
+        $targets->mutatePrescription(2);
+        ownershipCheck($targets->writes === 1 && $targets->dispensingBlocked, 'Foreign prescription must not be editable');
+        $targets->mutatePrescription(1);
+        ownershipCheck($targets->writes === 2, 'Owned patient prescription must remain editable');
+        $targets->dehydrate();
+
+        file_put_contents($directory . DIRECTORY_SEPARATOR . hash('sha256', 'CORRUPT') . '.json', 'invalid-json');
+        ownershipFailure(function () use ($first) { $first->claim('corrupt', 'tab', true); });
+        echo "PASS: shared-host exclusion, independent patients, expiry fencing, stale tabs, release/retry, batch cleanup, server-side UI guards, both component identities, corrupt storage (no database).\n";
+    } finally {
+        $first->close(); $second->close();
+        foreach (glob($directory . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) unlink($file);
+        if (is_dir($directory)) rmdir($directory);
+    }
+}

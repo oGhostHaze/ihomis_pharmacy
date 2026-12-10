@@ -38,3 +38,5 @@ public/js/turbolinks.js
 /tests/Standalone/*
 !/tests/Standalone/SubmissionProtectionTest.php
 !/tests/Standalone/InventoryMutationTest.php
+!/tests/Standalone/DispensingClaimTest.php
+/storage/framework/dispensing-claims/

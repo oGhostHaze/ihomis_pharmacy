@@ -15,6 +15,7 @@
 </x-slot>
 
 <div class="p-3">
+    @include('livewire.pharmacy.dispensing.ownership')
     <div class="grid grid-cols-12 gap-4">
         <div class="col-span-12 xl:col-span-8">
             <div class="flex flex-col max-h-screen p-1 overflow-scroll">

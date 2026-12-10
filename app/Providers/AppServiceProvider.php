@@ -13,7 +13,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register()
     {
-        //
+        $this->app->singleton(\App\Services\Pharmacy\DispensingClaim::class, function () {
+            return new \App\Services\Pharmacy\DispensingClaim(config('dispensing.claim_path'), config('dispensing.claim_seconds', 120));
+        });
     }
 
     /**
