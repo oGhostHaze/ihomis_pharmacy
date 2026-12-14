@@ -68,11 +68,16 @@ class PrescriptionIssuance extends Component
             NULLIF(pd.entry_by, '')
         )";
 
-        $issued_drugs = DB::table('hrxoissue as rxi')
-            ->join('hrxo as rxo', 'rxi.docointkey', '=', 'rxo.docointkey')
+        // Only existence matters here; do not multiply each drug by every issue row.
+        $issued_drugs = DB::table('hrxo as rxo')
             ->join('hospital.dbo.hdmhdr as hdr', function ($join) {
                 $join->on('rxo.dmdcomb', '=', 'hdr.dmdcomb')
                     ->on('rxo.dmdctr', '=', 'hdr.dmdctr');
+            })
+            ->whereExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('hrxoissue as rxi')
+                    ->whereColumn('rxi.docointkey', 'rxo.docointkey');
             })
             ->select('rxo.dmdcomb', 'rxo.dmdctr', 'hdr.drug_concat')
             ->distinct()
@@ -95,6 +100,10 @@ class PrescriptionIssuance extends Component
             ->when($location_id, function ($query) use ($location_id) {
                 $query->where('rxo.loc_code', $location_id);
             })
+            // Keep the legacy second-precision predicate: the external column's
+            // timestamp type is not declared here (smalldatetime rounds seconds).
+            // A midnight lower bound is safe across SQL Server timestamp precisions.
+            ->where('rxi.issuedte', '>=', Carbon::parse($date_from)->startOfDay()->format('Y-m-d H:i:s'))
             ->whereBetween(DB::raw('CONVERT(varchar(19), rxi.issuedte, 120)'), [$date_from, $date_to]);
 
         $issued_prescriptions = collect();

@@ -51,6 +51,10 @@ class DrugsIssued extends Component
             ->when($this->location_id, function ($query) {
                 $query->where('rxo.loc_code', $this->location_id);
             })
+            // Keep the legacy second-precision predicate: the external column's
+            // timestamp type is not declared here (smalldatetime rounds seconds).
+            // A midnight lower bound is safe across SQL Server timestamp precisions.
+            ->where('rxi.issuedte', '>=', Carbon::parse($date_from)->startOfDay()->format('Y-m-d H:i:s'))
             ->whereBetween(DB::raw('CONVERT(varchar(19), rxi.issuedte, 120)'), [$date_from, $date_to])
             ->whereNotNull('rxo.pcchrgcod');
 
