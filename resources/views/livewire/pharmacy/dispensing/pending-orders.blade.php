@@ -26,7 +26,7 @@
             <div class="flex justify-end">
                 <div class="ml-2">
                     <button onclick="ExportToExcel('xlsx')" class="btn btn-sm btn-info"><i
-                            class="las la-lg la-file-excel"></i> Export</button>
+                            class="las la-lg la-file-excel"></i> Export page</button>
                 </div>
                 <div class="ml-2">
                     <div class="form-control">
@@ -41,7 +41,7 @@
                     <label class="input-group">
                         <span class="label-text">Search</span>
                         <input type="text" placeholder="Patient Name" class="w-full input input-sm input-bordered"
-                            id="patient_name" />
+                            id="patient_name" wire:model.debounce.300ms="search" />
                     </label>
                 </div>
             </div>
@@ -69,7 +69,7 @@
                 @forelse ($drugs_ordered as $rxo)
                     <tr class="border border-black cursor-pointer hover:bg-gray-300"
                         wire:click="view_enctr('{{ $rxo->enccode }}')" wire:key="view_enctr-{{ $rxo->enccode }}">
-                        <td class="text-sm text-right border">{{ $loop->iteration }}</td>
+                        <td class="text-sm text-right border">{{ $drugs_ordered->firstItem() + $loop->index }}</td>
                         <td class="text-sm border">{{ date('F j, Y H:i A', strtotime($rxo->dodate)) }}</td>
                         <td class="text-sm border">{{ $rxo->hpercode }}</td>
                         <td class="text-sm border">{{ $rxo->patlast . ', ' . $rxo->patfirst, ' ' . $rxo->patmiddle }}
@@ -88,6 +88,7 @@
                 @endforelse
             </tbody>
         </table>
+        <div class="mt-4">{{ $drugs_ordered->links() }}</div>
         <div class="mt-2">
             {{-- {{ $drugs_ordered->links() }} --}}
         </div>
@@ -110,12 +111,6 @@
 
 @push('scripts')
     <script>
-        $("#patient_name").on("keyup", function() {
-            var value = $(this).val().toLowerCase();
-            $("#admittedTable tr").filter(function() {
-                $(this).toggle($(this).text().toLowerCase().indexOf(value) > -1)
-            });
-        });
 
         function ExportToExcel(type, fn, dl) {
             var elt = document.getElementById('table');

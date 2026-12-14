@@ -28,15 +28,20 @@ class PrescriptionOpd extends Component
         //     ->where('stat', 'A')
         //     ->whereBetween('created_at', [$from, $to]);
         $prescriptions = DB::select("SELECT enctr.enccode, opd.opddate, opd.opdtime, enctr.hpercode, pt.patfirst, pt.patmiddle, pt.patlast, pt.patsuffix, mss.mssikey, ser.tsdesc,
-                                    (SELECT COUNT(qty) FROM webapp.dbo.prescription_data data WHERE rx.id = data.presc_id AND data.stat = 'A' AND (data.order_type = '' OR data.order_type IS NULL)) basic,
-                                    (SELECT COUNT(qty) FROM webapp.dbo.prescription_data data WHERE rx.id = data.presc_id AND data.stat = 'A' AND data.order_type = 'G24') g24,
-                                    (SELECT COUNT(qty) FROM webapp.dbo.prescription_data data WHERE rx.id = data.presc_id AND data.stat = 'A' AND data.order_type = 'OR') 'or'
-                                FROM hospital.dbo.henctr enctr RIGHT JOIN webapp.dbo.prescription rx ON enctr.enccode = rx.enccode
+                                    counts.basic, counts.g24, counts.[or]
+            FROM hospital.dbo.henctr enctr RIGHT JOIN webapp.dbo.prescription rx ON enctr.enccode = rx.enccode
                                     LEFT JOIN hospital.dbo.hopdlog opd ON enctr.enccode = opd.enccode
                                     RIGHT JOIN hospital.dbo.hperson pt ON enctr.hpercode = pt.hpercode
                                     LEFT JOIN hospital.dbo.hpatmss mss ON enctr.enccode = mss.enccode
                                     LEFT JOIN hospital.dbo.htypser ser ON opd.tscode = ser.tscode
-                                WHERE opdtime BETWEEN ? AND ?
+                                OUTER APPLY (
+                SELECT COUNT(CASE WHEN data.order_type = '' OR data.order_type IS NULL THEN data.qty END) AS basic,
+                       COUNT(CASE WHEN data.order_type = 'G24' THEN data.qty END) AS g24,
+                       COUNT(CASE WHEN data.order_type = 'OR' THEN data.qty END) AS [or]
+                FROM webapp.dbo.prescription_data data
+                WHERE data.presc_id = rx.id AND data.stat = 'A'
+            ) counts
+            WHERE opdtime BETWEEN ? AND ?
                                 AND toecode = 'OPD'
                                 AND rx.stat = 'A'
                                 ORDER BY pt.patlast ASC, pt.patfirst ASC, pt.patmiddle ASC, rx.created_at DESC

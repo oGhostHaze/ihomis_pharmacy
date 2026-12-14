@@ -26,7 +26,7 @@ class LogDrugStockIssue implements ShouldQueue
 
     public function middleware(): array
     {
-        return [(new WithoutOverlapping())];
+        return [(new WithoutOverlapping(hash('sha256', strtoupper(trim((string) $this->docointkey)))))];
     }
 
     /**
@@ -77,7 +77,7 @@ class LogDrugStockIssue implements ShouldQueue
         if (!$key) throw new \RuntimeException('Legacy inventory job needs an operation identity before it can be retried safely.');
         return app(\App\Services\Pharmacy\InventoryJob::class)->run(static::class, $key, function () {
             $this->performHandle();
-        });
+        }, [$this->docointkey], [[$this->dmdcomb, $this->dmdctr]]);
     }
 
     private function performHandle()
@@ -119,7 +119,7 @@ class LogDrugStockIssue implements ShouldQueue
 
         $date = Carbon::parse($this->date)->startOfMonth()->format('Y-m-d');
 
-        $log = DrugStockLog::firstOrNew([
+        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
             'loc_code' => $this->loc_code,
             'dmdcomb' => $this->dmdcomb,
             'dmdctr' => $this->dmdctr,
@@ -147,7 +147,7 @@ class LogDrugStockIssue implements ShouldQueue
 
         $log->save();
 
-        $card = DrugStockCard::firstOrNew([
+        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
             'chrgcode' => $this->chrgcode,
             'loc_code' => $this->loc_code,
             'dmdcomb' => $this->dmdcomb,

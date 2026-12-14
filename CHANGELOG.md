@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-14
+
+### Errors and fixes
+
+- Pending orders now load in pages with location filters applied to every status; patient search in the pharmacy copy searches all matching pages.
+- Removed medicine-wide issuance blocking: stock deductions use their stock IDs, and summaries/cards are protected by their own row IDs with coordinated creation of missing records. Order, rollback and duplicate-job safeguards remain.
+- Combined prescription-item counts into one lookup.
+
 ## 2026-12-10
 
 ### Errors and fixes

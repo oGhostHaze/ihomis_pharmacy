@@ -1298,7 +1298,7 @@ class UdddsService
             'dmdprdte' => $stock->dmdprdte,
         ]);
 
-        $log = DrugStockLog::firstOrNew([
+        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,
             'dmdctr' => $rxo->dmdctr,
@@ -1322,7 +1322,7 @@ class UdddsService
         $log->doh_free += $issuedDrug->doh_free;
         $log->save();
 
-        $card = DrugStockCard::firstOrNew([
+        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
             'chrgcode' => $rxo->orderfrom,
             'loc_code' => $locationId,
             'dmdcomb' => $rxo->dmdcomb,

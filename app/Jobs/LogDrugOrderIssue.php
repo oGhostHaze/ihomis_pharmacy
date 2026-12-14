@@ -28,7 +28,7 @@ class LogDrugOrderIssue implements ShouldQueue
 
     public function middleware(): array
     {
-        return [(new WithoutOverlapping())];
+        return [(new WithoutOverlapping(hash('sha256', strtoupper(trim((string) $this->docointkey)))))];
     }
 
     /**
@@ -69,7 +69,7 @@ class LogDrugOrderIssue implements ShouldQueue
         if (!$key) throw new \RuntimeException('Legacy inventory job needs an operation identity before it can be retried safely.');
         return app(\App\Services\Pharmacy\InventoryJob::class)->run(static::class, $key, function () {
             $this->performHandle();
-        });
+        }, [$this->docointkey], [[$this->dmdcomb, $this->dmdctr]]);
     }
 
     private function performHandle()
@@ -82,34 +82,24 @@ class LogDrugOrderIssue implements ShouldQueue
                 'qtyissued' => $this->pchrgqty,
             ]);
         } else {
-            $rx_header = Prescription::where('enccode', $this->enccode)
-                ->with('data_active')
-                ->get();
-            if ($rx_header) {
-                foreach ($rx_header as $rxh) {
-                    $rx_data = $rxh->data_active()
-                        ->where('dmdcomb', $this->dmdcomb)
-                        ->where('dmdctr', $this->dmdctr)
-                        ->first();
-                    if ($rx_data) {
-                        PrescriptionDataIssued::on('hospital')->create([
-                            'presc_data_id' => $rx_data->id,
-                            'docointkey' => $this->docointkey,
-                            'qtyissued' => $this->pchrgqty,
-                        ]);
-
-                        DB::connection('hospital')->update(
-                            "UPDATE hospital.dbo.hrxo SET prescription_data_id = ?, prescribed_by = ? WHERE docointkey = ?",
-                            [$rx_data->id, $rx_data->entry_by, $this->docointkey]
-                        );
-
-                        $rx_data->stat = 'I';
-                        $rx_data->setConnection('hospital')->save();
-                    }
-                }
+            $items = \App\Models\Record\Prescriptions\PrescriptionData::on('hospital')
+                ->whereIn('presc_id', Prescription::on('hospital')->where('enccode', $this->enccode)->select('id'))
+                ->where('stat', 'A')->where('dmdcomb', $this->dmdcomb)->where('dmdctr', $this->dmdctr)
+                ->orderBy('id')->get()->unique('presc_id');
+            foreach ($items as $rx_data) {
+                PrescriptionDataIssued::on('hospital')->create([
+                    'presc_data_id' => $rx_data->id,
+                    'docointkey' => $this->docointkey,
+                    'qtyissued' => $this->pchrgqty,
+                ]);
+                DB::connection('hospital')->update(
+                    'UPDATE hospital.dbo.hrxo SET prescription_data_id = ?, prescribed_by = ? WHERE docointkey = ?',
+                    [$rx_data->id, $rx_data->entry_by, $this->docointkey]
+                );
+                $rx_data->stat = 'I';
+                $rx_data->save();
             }
         }
-
 
         DrugOrderIssue::updateOrCreate([
             'docointkey' => $this->docointkey,

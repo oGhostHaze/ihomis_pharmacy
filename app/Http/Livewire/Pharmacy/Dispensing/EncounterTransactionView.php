@@ -616,32 +616,23 @@ class EncounterTransactionView extends Component
                 'qtyissued' => $pchrgqty,
             ]);
         } else {
-            $rx_header = Prescription::on('hospital')->where('enccode', $enccode)
-                ->get();
-            if ($rx_header) {
-                foreach ($rx_header as $rxh) {
-                    $rx_data = \App\Models\Record\Prescriptions\PrescriptionData::on('hospital')
-                        ->where('presc_id', $rxh->id)
-                        ->where('stat', 'A')->whereNull('archive')
-                        ->where('dmdcomb', $dmdcomb)
-                        ->where('dmdctr', $dmdctr)
-                        ->first();
-                    if ($rx_data) {
-                        PrescriptionDataIssued::on('hospital')->create([
-                            'presc_data_id' => $rx_data->id,
-                            'docointkey' => $docointkey,
-                            'qtyissued' => $pchrgqty,
-                        ]);
-
-                        DB::connection('hospital')->update(
-                            "UPDATE hospital.dbo.hrxo SET prescription_data_id = ?, prescribed_by = ? WHERE docointkey = ?",
-                            [$rx_data->id, $rx_data->entry_by, $docointkey]
-                        );
-
-                        $rx_data->stat = 'I';
-                        $rx_data->setConnection('hospital')->save();
-                    }
-                }
+            $items = PrescriptionData::on('hospital')
+                ->whereIn('presc_id', Prescription::on('hospital')->where('enccode', $enccode)->select('id'))
+                ->where('stat', 'A')->whereNull('archive')
+                ->where('dmdcomb', $dmdcomb)->where('dmdctr', $dmdctr)
+                ->orderBy('id')->get()->unique('presc_id');
+            foreach ($items as $rx_data) {
+                PrescriptionDataIssued::on('hospital')->create([
+                    'presc_data_id' => $rx_data->id,
+                    'docointkey' => $docointkey,
+                    'qtyissued' => $pchrgqty,
+                ]);
+                DB::connection('hospital')->update(
+                    'UPDATE hospital.dbo.hrxo SET prescription_data_id = ?, prescribed_by = ? WHERE docointkey = ?',
+                    [$rx_data->id, $rx_data->entry_by, $docointkey]
+                );
+                $rx_data->stat = 'I';
+                $rx_data->save();
             }
         }
 
@@ -712,7 +703,7 @@ class EncounterTransactionView extends Component
 
         $date = Carbon::parse($date)->startOfMonth()->format('Y-m-d');
 
-        $log = DrugStockLog::firstOrNew([
+        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,
             'dmdctr' => $dmdctr,
@@ -742,7 +733,7 @@ class EncounterTransactionView extends Component
 
         $log->save();
 
-        $card = DrugStockCard::firstOrNew([
+        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
             'chrgcode' => $chrgcode,
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,
@@ -762,7 +753,7 @@ class EncounterTransactionView extends Component
     public function add_item($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType = null, $udddsStart = null, $udddsEnd = null, $qty = null, $price = null, $remarks = null, $intervalDays = 1)
     {
         if (!$this->requireDispensingClaim()) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType, $udddsStart, $udddsEnd, $qty, $price, $remarks, $intervalDays) {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([], function () use ($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType, $udddsStart, $udddsEnd, $qty, $price, $remarks, $intervalDays) {
             return $this->perform_add_item($dmdcomb, $dmdctr, $chrgcode, $loc_code, $dmdprdte, $id, $available, $exp_date, $orderType, $udddsStart, $udddsEnd, $qty, $price, $remarks, $intervalDays);
         });
     }
@@ -897,7 +888,7 @@ class EncounterTransactionView extends Component
     public function return_issued(DrugOrder $item)
     {
         if (!$this->requireDispensingClaim([$item->docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($item) {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
             return $this->perform_return_issued($item);
         });
     }
@@ -968,7 +959,7 @@ class EncounterTransactionView extends Component
                     $stock_issued->qty = 0;
                 }
                 //Return QTY to DrugStock table
-                $stock = DrugStock::firstOrCreate([
+                $stock = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStock::class, [
                     'dmdcomb' => $item->dmdcomb,
                     'dmdctr' => $item->dmdctr,
                     'loc_code' =>  $this->location_id,
@@ -985,11 +976,11 @@ class EncounterTransactionView extends Component
                     'dmdrxot' => $stock_issued->stock->dmdrxot,
                     'gencode' => $stock_issued->stock->gencode,
                     'dmdprdte' => $stock_issued->stock->dmdprdte,
-                ]);
+                ], true);
                 $stock->stock_bal = $stock->stock_bal + $this->return_qty;
                 $date = Carbon::parse(now())->format('Y-m-d');
 
-                $log = DrugStockLog::firstOrNew([
+                $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
                     'loc_code' => $this->location_id,
                     'dmdcomb' => $stock_issued->stock->dmdcomb,
                     'dmdctr' => $stock_issued->stock->dmdctr,
@@ -1003,7 +994,7 @@ class EncounterTransactionView extends Component
 
                 $drug_concat = '';
                 $drug_concat = implode("", explode('_', $stock_issued->stock->drug_concat));
-                $card = DrugStockCard::firstOrNew([
+                $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
                     'chrgcode' => $log->chrgcode,
                     'loc_code' => $log->loc_code,
                     'dmdcomb' => $log->dmdcomb,
@@ -1183,7 +1174,7 @@ class EncounterTransactionView extends Component
     public function update_qty($docointkey)
     {
         if (!$this->requireDispensingClaim([$docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->run(function () use ($docointkey) {
+        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$docointkey], function () use ($docointkey) {
             return $this->perform_update_qty($docointkey);
         });
     }
