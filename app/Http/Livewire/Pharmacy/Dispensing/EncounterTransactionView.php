@@ -871,22 +871,34 @@ class EncounterTransactionView extends Component
 
     public function return_issued(DrugOrder $item)
     {
-        if (!$this->requireDispensingClaim([$item->docointkey])) return;
-        return app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
-            return $this->perform_return_issued($item);
-        });
+        if (!$this->requireDispensingClaim([$item->docointkey])) {
+            return ['status' => 'error', 'message' => $this->dispensingClaimMessage];
+        }
+        try {
+            $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+            $receipt = app(\App\Services\Pharmacy\InventoryMutation::class)->runForOrders([$item->docointkey], function () use ($item) {
+                return $this->perform_return_issued($item);
+            }, null, [$persistence, 'verify']);
+            if ($receipt === null) return ['status' => 'error', 'message' => 'Item already returned.'];
+            $this->emit('refresh');
+            return ['status' => 'success', 'message' => 'Item returned.'];
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            return ['status' => 'error', 'message' => implode(' ', \Illuminate\Support\Arr::flatten($exception->errors()))];
+        } catch (\Throwable $exception) {
+            report($exception);
+            return ['status' => 'uncertain', 'message' => 'The return result could not be confirmed. Refresh the orders before trying again.'];
+        }
     }
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::where('docointkey', $item->docointkey)->firstOrFail();
+        $item = DrugOrder::on('hospital')->where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
             'docointkey' => 'required',
         ]);
-        // $issued_items = DrugStockIssue::where('docointkey', $item->docointkey)->latest()->with('stock')->get();
-        $isReturned = DrugOrderReturn::where('docointkey', $item->docointkey)
+        $isReturned = DrugOrderReturn::on('hospital')->where('docointkey', $item->docointkey)
             ->where('returndate', Carbon::today())
             ->count();
 
@@ -918,16 +930,10 @@ class EncounterTransactionView extends Component
                 'pchrgup' => $item->pchrgup,
                 'loc_code' => $this->location_id,
             ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
-            $returnColumns = implode(', ', array_keys($returnFields));
-            $returnPlaceholders = implode(', ', array_fill(0, count($returnFields), '?'));
-            $issued_items = DrugStockIssue::where('docointkey', $item->docointkey)->with('stock')->latest()->get();
+            $issued_items = DrugStockIssue::on('hospital')->where('docointkey', $item->docointkey)->with('stock')->latest()->get();
             $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
-            DB::connection('hospital')->insert("INSERT INTO hospital.dbo.hrxoreturn ({$returnColumns}) VALUES ({$returnPlaceholders})", array_values($returnFields));
-
-            //DEDUCT QTYISSUED FROM hrxo and DrugStockIssue table
-            $item->pcchrgamt = $item->pchrgup * ($item->qtyissued - $this->return_qty);
-            $item->qtyissued -= $this->return_qty;
-            $item->save();
+            $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
+            $receipt = $persistence->record($item, $returnFields);
 
             foreach ($returns as $return) {
                 $stock_issued = $return['issue'];
@@ -961,12 +967,11 @@ class EncounterTransactionView extends Component
                 app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
                     'rec' => $returned_qty, 'bal' => $returned_qty,
                 ]);
-                $stock->save();
-                $stock_issued->save();
+                $persistence->saveInventory($stock);
+                $persistence->saveInventory($stock_issued);
             }
 
-            $this->emit('refresh');
-            $this->alert('success', 'Item returned.');
+            return $receipt;
         } else {
             $this->alert('error', 'Item already returned.');
         }

@@ -43,3 +43,4 @@ public/js/turbolinks.js
 /storage/framework/dispensing-claims/
 
 !/tests/Standalone/DispensingSchemaAvailabilityTest.php
+!/tests/Standalone/ReturnPersistenceTest.php

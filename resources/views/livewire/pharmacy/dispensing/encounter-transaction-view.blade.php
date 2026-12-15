@@ -1560,6 +1560,27 @@
                                         showCancelButton: true,
                                         confirmButtonColor: '#d33',
                                         confirmButtonText: `Confirm`,
+                                        showLoaderOnConfirm: true,
+                                        allowOutsideClick: () => !Swal.isLoading(),
+                                        allowEscapeKey: () => !Swal.isLoading(),
+                                        preConfirm: async () => {
+                                            const form = Swal.getHtmlContainer();
+                                            const quantity = Number(form.querySelector('#return_qty').value);
+                                            if (!Number.isFinite(quantity) || quantity < 1 || quantity > Number(or_qty)) {
+                                                Swal.showValidationMessage('Enter a return quantity between 1 and ' + or_qty + '.');
+                                                return false;
+                                            }
+                                            @this.set('unit_price', up, true);
+                                            @this.set('order_qty', or_qty, true);
+                                            @this.set('docointkey', docointkey, true);
+                                            @this.set('return_qty', quantity, true);
+                                            Swal.update({ title: 'Returning item…' });
+                                            try {
+                                                return await @this.call('return_issued', docointkey);
+                                            } catch (error) {
+                                                return { status: 'uncertain', message: 'The return result could not be confirmed. Refresh the orders before trying again.' };
+                                            }
+                                        },
                                         didOpen: () => {
                                             const order_qty = Swal.getHtmlContainer().querySelector('#order_qty');
                                             const return_qty = Swal.getHtmlContainer().querySelector('#return_qty');
@@ -1582,15 +1603,13 @@
                                             })
                                         }
                                     }).then((result) => {
-                                        /* Read more about isConfirmed, isDenied below */
-                                        if (result.isConfirmed) {
-                                            @this.set('unit_price', unit_price.value);
-                                            @this.set('order_qty', or_qty);
-                                            @this.set('docointkey', docointkey);
-                                            @this.set('return_qty', return_qty.value);
-
-                                            Livewire.emit('return_issued', docointkey);
-                                        }
+                                        if (!result.isConfirmed) return;
+                                        const outcome = result.value?.status ? result.value : { status: 'uncertain', message: 'The return result could not be confirmed. Refresh the orders before trying again.' };
+                                        Swal.fire({
+                                            icon: outcome.status === 'success' ? 'success' : (outcome.status === 'error' ? 'error' : 'warning'),
+                                            title: outcome.status === 'success' ? 'Item returned' : (outcome.status === 'error' ? 'Could not return item' : 'Check return result'),
+                                            text: outcome.message,
+                                        });
                                     });
                                 }
 
