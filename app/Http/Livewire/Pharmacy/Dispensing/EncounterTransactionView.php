@@ -522,19 +522,7 @@ class EncounterTransactionView extends Component
             }
             $this->type = $temp_type;
 
-            $stocks = DB::connection('hospital')->select(
-                "SELECT pharm_drug_stocks.*, hdmhdrprice.dmduprice
-                    FROM pharm_drug_stocks
-                    JOIN hdmhdrprice ON pharm_drug_stocks.dmdprdte = hdmhdrprice.dmdprdte
-                WHERE pharm_drug_stocks.dmdcomb = ?
-                    AND pharm_drug_stocks.dmdctr = ?
-                    AND pharm_drug_stocks.chrgcode = ?
-                    AND pharm_drug_stocks.loc_code = ?
-                    AND pharm_drug_stocks.exp_date > ?
-                    AND pharm_drug_stocks.stock_bal > 0
-                ORDER BY pharm_drug_stocks.exp_date ASC, pharm_drug_stocks.id ASC",
-                [$rxo->dmdcomb, $rxo->dmdctr, $rxo->orderfrom, session('pharm_location_id'), date('Y-m-d')]
-            );
+            $stocks = app(\App\Services\Pharmacy\InventoryMutation::class)->stocksForIssue($rxo, session('pharm_location_id'));
             if ($stocks) {
                 $total_deduct = $rxo->pchrgqty;
                 $dmdcomb = $rxo->dmdcomb;
@@ -703,7 +691,7 @@ class EncounterTransactionView extends Component
 
         $date = Carbon::parse($date)->startOfMonth()->format('Y-m-d');
 
-        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
+        $logIdentity = [
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,
             'dmdctr' => $dmdctr,
@@ -711,29 +699,25 @@ class EncounterTransactionView extends Component
             'unit_cost' => $unit_cost,
             'unit_price' => $retail_price,
             'consumption_id' => $active_consumption,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockLog::class, $logIdentity, [
+            'issue_qty' => ($trans_qty),
+            'wholesale' => ($issued_drug->wholesale),
+            'ems' => ($issued_drug->ems),
+            'maip' => ($issued_drug->maip),
+            'caf' => ($issued_drug->caf),
+            'ris' => ($issued_drug->ris ? 1 : 0),
+            'pay' => ($issued_drug->pay),
+            'service' => ($issued_drug->service),
+            'konsulta' => ($issued_drug->konsulta),
+            'pcso' => ($issued_drug->pcso),
+            'phic' => ($issued_drug->phic),
+            'opdpay' => ($issued_drug->opdpay),
+            'doh_free' => ($issued_drug->doh_free),
+            'gamot' => ($issued_drug->gamot),
         ]);
-        $log->issue_qty += $trans_qty;
 
-        $log->wholesale += $issued_drug->wholesale;
-        $log->ems += $issued_drug->ems;
-        $log->maip += $issued_drug->maip;
-        $log->caf += $issued_drug->caf;
-        $log->ris += $issued_drug->ris ? 1 : 0;
-
-        $log->pay += $issued_drug->pay;
-        $log->service += $issued_drug->service;
-
-        // added columns
-        $log->konsulta += $issued_drug->konsulta;
-        $log->pcso += $issued_drug->pcso;
-        $log->phic += $issued_drug->phic;
-        $log->opdpay += $issued_drug->opdpay;
-        $log->doh_free += $issued_drug->doh_free;
-        $log->gamot += $issued_drug->gamot;
-
-        $log->save();
-
-        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
+        $cardIdentity = [
             'chrgcode' => $chrgcode,
             'loc_code' => $loc_code,
             'dmdcomb' => $dmdcomb,
@@ -742,11 +726,11 @@ class EncounterTransactionView extends Component
             'stock_date' => $stock_date,
             'drug_concat' => $concat,
             'dmdprdte' => $dmdprdte,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
+            'iss' => ($trans_qty),
+            'bal' => -($trans_qty),
         ]);
-        $card->iss += $trans_qty;
-        $card->bal -= $trans_qty;
-
-        $card->save();
         return;
     }
 
@@ -936,6 +920,8 @@ class EncounterTransactionView extends Component
             ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
             $returnColumns = implode(', ', array_keys($returnFields));
             $returnPlaceholders = implode(', ', array_fill(0, count($returnFields), '?'));
+            $issued_items = DrugStockIssue::where('docointkey', $this->docointkey)->with('stock')->latest()->get();
+            $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
             DB::connection('hospital')->insert("INSERT INTO hospital.dbo.hrxoreturn ({$returnColumns}) VALUES ({$returnPlaceholders})", array_values($returnFields));
 
             //DEDUCT QTYISSUED FROM hrxo and DrugStockIssue table
@@ -943,44 +929,16 @@ class EncounterTransactionView extends Component
             $item->qtyissued -= $this->return_qty;
             $item->save();
 
-            $issued_items = DrugStockIssue::where('docointkey', $this->docointkey)->with('stock')->latest()->get();
-            $qty_to_return = $this->return_qty;
-            foreach ($issued_items as $stock_issued) {
-                if ($qty_to_return > $stock_issued->qty) {
-                    $returned_qty = $stock_issued->qty;
-                    $qty_to_return -= $stock_issued->qty;
-                    $stock_issued->returned_qty = $stock_issued->qty;
-                    $stock_issued->qty = 0;
-                } else {
-                    $returned_qty = $qty_to_return;
-                    $stock_issued->qty -= $qty_to_return;
-                    $stock_issued->returned_qty = $qty_to_return;
-                    $qty_to_return = 0;
-                    $stock_issued->qty = 0;
-                }
-                //Return QTY to DrugStock table
-                $stock = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStock::class, [
-                    'dmdcomb' => $item->dmdcomb,
-                    'dmdctr' => $item->dmdctr,
-                    'loc_code' =>  $this->location_id,
-                    'chrgcode' => $stock_issued->chrgcode,
-                    'exp_date' => $stock_issued->exp_date,
-                    'retail_price' => $item->pchrgup,
-                    'drug_concat' => $stock_issued->stock->drug_concat,
-                    'dmdnost' => $stock_issued->stock->dmdnost,
-                    'strecode' => $stock_issued->stock->strecode,
-                    'formcode' => $stock_issued->stock->formcode,
-                    'rtecode' => $stock_issued->stock->rtecode,
-                    'brandname' => $stock_issued->stock->brandname,
-                    'dmdrem' => $stock_issued->stock->dmdrem,
-                    'dmdrxot' => $stock_issued->stock->dmdrxot,
-                    'gencode' => $stock_issued->stock->gencode,
-                    'dmdprdte' => $stock_issued->stock->dmdprdte,
-                ], true);
-                $stock->stock_bal = $stock->stock_bal + $this->return_qty;
+            foreach ($returns as $return) {
+                $stock_issued = $return['issue'];
+                $returned_qty = $return['quantity'];
+                $stock_issued->qty -= $returned_qty;
+                $stock_issued->returned_qty = (float) $stock_issued->returned_qty + $returned_qty;
+                $stock = $return['stock'];
+                $stock->stock_bal = $stock->stock_bal + $returned_qty;
                 $date = Carbon::parse(now())->format('Y-m-d');
 
-                $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
+                $logIdentity = [
                     'loc_code' => $this->location_id,
                     'dmdcomb' => $stock_issued->stock->dmdcomb,
                     'dmdctr' => $stock_issued->stock->dmdctr,
@@ -988,29 +946,21 @@ class EncounterTransactionView extends Component
                     'unit_cost' => $stock_issued->stock->current_price ? $stock_issued->stock->current_price->acquisition_cost : 0,
                     'unit_price' => $stock_issued->stock->retail_price,
                     'consumption_id' => session('active_consumption'),
+                ];
+                app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockLog::class, $logIdentity, [
+                    'return_qty' => ($returned_qty),
                 ]);
-                $log->return_qty += $returned_qty;
-
-
-                $drug_concat = '';
-                $drug_concat = implode("", explode('_', $stock_issued->stock->drug_concat));
-                $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
-                    'chrgcode' => $log->chrgcode,
-                    'loc_code' => $log->loc_code,
-                    'dmdcomb' => $log->dmdcomb,
-                    'dmdctr' => $log->dmdctr,
-                    'exp_date' => $stock_issued->stock->exp_date,
-                    'stock_date' => $date,
-                    'drug_concat' => $drug_concat,
-                    'dmdprdte' => $stock_issued->stock->dmdprdte,
+                $drug_concat = implode('', explode('_', $stock_issued->stock->drug_concat));
+                $cardIdentity = [
+                    'chrgcode' => $logIdentity['chrgcode'], 'loc_code' => $logIdentity['loc_code'],
+                    'dmdcomb' => $logIdentity['dmdcomb'], 'dmdctr' => $logIdentity['dmdctr'],
+                    'exp_date' => $stock_issued->stock->exp_date, 'stock_date' => $date,
+                    'drug_concat' => $drug_concat, 'dmdprdte' => $stock_issued->stock->dmdprdte,
                     'io_trans_ref_no' => $item->pcchrgcod,
+                ];
+                app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
+                    'rec' => $returned_qty, 'bal' => $returned_qty,
                 ]);
-                $card->rec += $returned_qty;
-                $card->bal += $returned_qty;
-
-
-                $card->save();
-                $log->save();
                 $stock->save();
                 $stock_issued->save();
             }

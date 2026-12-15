@@ -119,7 +119,7 @@ class LogDrugStockIssue implements ShouldQueue
 
         $date = Carbon::parse($this->date)->startOfMonth()->format('Y-m-d');
 
-        $log = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockLog::class, [
+        $logIdentity = [
             'loc_code' => $this->loc_code,
             'dmdcomb' => $this->dmdcomb,
             'dmdctr' => $this->dmdctr,
@@ -127,27 +127,23 @@ class LogDrugStockIssue implements ShouldQueue
             'unit_cost' => $this->unit_cost,
             'unit_price' => $this->retail_price,
             'consumption_id' => $this->active_consumption,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockLog::class, $logIdentity, [
+            'issue_qty' => ($this->trans_qty),
+            'wholesale' => ($issued_drug->wholesale),
+            'ems' => ($issued_drug->ems),
+            'maip' => ($issued_drug->maip),
+            'caf' => ($issued_drug->caf),
+            'ris' => ($issued_drug->ris ? 1 : 0),
+            'pay' => ($issued_drug->pay),
+            'service' => ($issued_drug->service),
+            'konsulta' => ($issued_drug->konsulta),
+            'pcso' => ($issued_drug->pcso),
+            'phic' => ($issued_drug->phic),
+            'gamot' => ($issued_drug->gamot),
         ]);
-        $log->issue_qty += $this->trans_qty;
 
-        $log->wholesale += $issued_drug->wholesale;
-        $log->ems += $issued_drug->ems;
-        $log->maip += $issued_drug->maip;
-        $log->caf += $issued_drug->caf;
-        $log->ris += $issued_drug->ris ? 1 : 0;
-
-        $log->pay += $issued_drug->pay;
-        $log->service += $issued_drug->service;
-
-        // added columns
-        $log->konsulta += $issued_drug->konsulta;
-        $log->pcso += $issued_drug->pcso;
-        $log->phic += $issued_drug->phic;
-        $log->gamot += $issued_drug->gamot;
-
-        $log->save();
-
-        $card = app(\App\Services\Pharmacy\InventoryMutation::class)->lockedRecord(DrugStockCard::class, [
+        $cardIdentity = [
             'chrgcode' => $this->chrgcode,
             'loc_code' => $this->loc_code,
             'dmdcomb' => $this->dmdcomb,
@@ -155,11 +151,11 @@ class LogDrugStockIssue implements ShouldQueue
             'exp_date' => $this->exp_date,
             'stock_date' => $this->stock_date,
             'drug_concat' => $this->concat,
+        ];
+        app(\App\Services\Pharmacy\InventoryMutation::class)->incrementRecord(DrugStockCard::class, $cardIdentity, [
+            'iss' => ($this->trans_qty),
+            'bal' => -($this->trans_qty),
         ]);
-        $card->iss += $this->trans_qty;
-        $card->bal -= $this->trans_qty;
 
-        $card->save();
-        Log::info($card);
     }
 }
