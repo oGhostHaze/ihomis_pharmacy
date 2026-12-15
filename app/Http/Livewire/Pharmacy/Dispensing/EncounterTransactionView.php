@@ -885,8 +885,8 @@ class EncounterTransactionView extends Component
             'unit_price' => 'required',
             'docointkey' => 'required',
         ]);
-        // $issued_items = DrugStockIssue::where('docointkey', $this->docointkey)->latest()->with('stock')->get();
-        $isReturned = DrugOrderReturn::where('docointkey', $this->docointkey)
+        // $issued_items = DrugStockIssue::where('docointkey', $item->docointkey)->latest()->with('stock')->get();
+        $isReturned = DrugOrderReturn::where('docointkey', $item->docointkey)
             ->where('returndate', Carbon::today())
             ->count();
 
@@ -920,7 +920,7 @@ class EncounterTransactionView extends Component
             ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
             $returnColumns = implode(', ', array_keys($returnFields));
             $returnPlaceholders = implode(', ', array_fill(0, count($returnFields), '?'));
-            $issued_items = DrugStockIssue::where('docointkey', $this->docointkey)->with('stock')->latest()->get();
+            $issued_items = DrugStockIssue::where('docointkey', $item->docointkey)->with('stock')->latest()->get();
             $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
             DB::connection('hospital')->insert("INSERT INTO hospital.dbo.hrxoreturn ({$returnColumns}) VALUES ({$returnPlaceholders})", array_values($returnFields));
 
