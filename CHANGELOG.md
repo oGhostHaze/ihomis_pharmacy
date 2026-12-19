@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-19
+
+### Errors and fixes
+
+- Dashboard alerts count each stock lot once and show zero for empty alert categories. Charging skips duplicate order keys and checks the patient on each update.
+
 ## 2026-12-14
 
 ### Errors and fixes

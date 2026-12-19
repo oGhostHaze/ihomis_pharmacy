@@ -67,46 +67,37 @@ class Dashboard extends Component
         //                         GROUP BY pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr
         //                                 "));
 
-        $levels = DB::select(";WITH DrugAgg AS (
-                                    SELECT
-                                        pds.drug_concat,
-                                        SUM(pds.stock_bal) AS stock_bal,
-                                        ROUND(AVG(card.iss), 0) AS avg_iss
-                                    FROM pharm_drug_stocks pds
-                                    LEFT JOIN pharm_drug_stock_reorder_levels level
-                                        ON pds.dmdcomb = level.dmdcomb
-                                    AND pds.dmdctr = level.dmdctr
-                                    AND pds.loc_code = level.loc_code
-                                    LEFT JOIN pharm_drug_stock_cards card
-                                        ON card.dmdcomb = pds.dmdcomb
-                                    AND card.dmdctr = pds.dmdctr
-                                    AND card.loc_code = pds.loc_code
-                                    AND card.iss > 0
-                                    AND card.stock_date BETWEEN DATEADD(DAY, -30, GETDATE()) AND GETDATE()
-                                    WHERE pds.loc_code = $this->location_id
-                                    GROUP BY pds.drug_concat
-                                )
-                                SELECT
-                                    CASE
-                                        WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
-                                        WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
-                                        ELSE 'NORMAL'
-                                    END AS status,
-                                    COUNT(*) AS total_drugs,
-                                    SUM(stock_bal) AS total_stock,
-                                    ROUND(AVG(avg_iss), 0) AS avg_issuance
-                                FROM DrugAgg
-                                GROUP BY
-                                    CASE
-                                        WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
-                                        WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
-                                        ELSE 'NORMAL'
-                                    END
-                                ORDER BY status;
-                                ");
+        // Sum lots before joining issuance history so each lot counts once.
+        $levels = DB::select("
+            ;WITH StockKeys AS (
+                SELECT pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr,
+                    SUM(SUM(pds.stock_bal)) OVER (PARTITION BY pds.drug_concat) AS stock_bal
+                FROM pharm_drug_stocks pds
+                WHERE pds.loc_code = ?
+                GROUP BY pds.drug_concat, pds.loc_code, pds.dmdcomb, pds.dmdctr
+            ), DrugAgg AS (
+                SELECT stock.drug_concat, MAX(stock.stock_bal) AS stock_bal,
+                    ROUND(AVG(card.iss), 0) AS avg_iss
+                FROM StockKeys stock
+                LEFT JOIN pharm_drug_stock_cards card
+                    ON card.dmdcomb = stock.dmdcomb AND card.dmdctr = stock.dmdctr
+                    AND card.loc_code = stock.loc_code AND card.iss > 0
+                    AND card.stock_date BETWEEN DATEADD(DAY, -30, GETDATE()) AND GETDATE()
+                GROUP BY stock.drug_concat
+            ), Classified AS (
+                SELECT CASE
+                    WHEN stock_bal <= ROUND(avg_iss * 1.5 * 0.3, 0) THEN 'NEAR CRITICAL'
+                    WHEN (ROUND(avg_iss * 1.5, 0) - stock_bal) > 0 THEN 'CRITICAL'
+                    ELSE 'NORMAL'
+                END AS status
+                FROM DrugAgg
+            )
+            SELECT status, COUNT(*) AS total_drugs FROM Classified GROUP BY status
+        ", [$this->location_id]);
 
-        $critical = $levels[0]->total_drugs ?? 0;
-        $near_reorder = $levels[1]->total_drugs ?? 0;
+        $counts = array_column($levels, 'total_drugs', 'status');
+        $critical = $counts['CRITICAL'] ?? 0;
+        $near_reorder = $counts['NEAR CRITICAL'] ?? 0;
         $date_from = Carbon::parse(now())->startOfDay()->format('Y-m-d H:i:s');
         $date_to = Carbon::parse(now())->endOfDay()->format('Y-m-d H:i:s');
 
