@@ -23,20 +23,23 @@ class RxoChargeSlip extends Component
     public function render()
     {
         $pcchrgcod = $this->pcchrgcod;
-        $header = [];
-        $rxo = DrugOrder::where('pcchrgcod', $pcchrgcod)
+        $rxo = DrugOrder::whereRaw('pcchrgcod = ' . \App\Support\HospitalKey::parameter($pcchrgcod), [$pcchrgcod])
             ->with('dm')->with('patient')->with('prescriptions')->with('returns');
 
+        // Keep the existing slip header selection independent of the display sort.
+        $header = null;
         if ($this->view_returns) {
             $this->returned_qty = (float) DrugOrderReturn::where('pcchrgcod', $pcchrgcod)->sum('qty');
         } else {
-            $header = DrugOrder::where('pcchrgcod', $pcchrgcod)
-                ->first();
+            $header = (clone $rxo)->setEagerLoads([])->first();
         }
 
         $rxo = $rxo->latest('dodate')->get();
 
-        $rxo_header = $header ?: $rxo[0];
+        if ($rxo->isEmpty()) {
+            abort(404);
+        }
+        $rxo_header = $header ?: $rxo->first();
         $displayEnccode = $rxo_header->original_enccode ?: $rxo_header->enccode;
         $this->encounter_suffix = $rxo_header->original_enccode ? 'MGH' : null;
         $displayEncounter = EncounterLog::select('enccode', 'toecode')

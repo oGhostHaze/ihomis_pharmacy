@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-21
+
+### Errors and fixes
+
+- Dispensing groups available stock before looking up prices and skips the name filter when the search box is empty.
+- Dispensing narrows order checks and charge slip lookups and skips filling remarks when the order already has them.
+
 ## 2026-12-19
 
 ### Errors and fixes

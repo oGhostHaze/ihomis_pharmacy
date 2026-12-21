@@ -142,15 +142,30 @@ class EncounterTransactionView extends Component
             $rxo->remarks_display = $saved !== '' ? $saved : $formatted;
         }
 
-        $stocks = DB::connection('hospital')->select("SELECT pharm_drug_stocks.dmdcomb, pharm_drug_stocks.dmdctr, pharm_drug_stocks.drug_concat, hcharge.chrgdesc, pharm_drug_stocks.chrgcode, hdmhdrprice.retail_price, dmselprice, pharm_drug_stocks.loc_code, pharm_drug_stocks.dmdprdte as dmdprdte, SUM(stock_bal) as stock_bal, MAX(id) as id, MIN(exp_date) as exp_date, hdmhdrprice.acquisition_cost
-                                FROM hospital.dbo.pharm_drug_stocks
-                                INNER JOIN hcharge on hcharge.chrgcode = pharm_drug_stocks.chrgcode
-                                INNER JOIN hdmhdrprice on hdmhdrprice.dmdprdte = pharm_drug_stocks.dmdprdte
-                                WHERE loc_code = '" . $this->location_id . "'
-                                AND pharm_drug_stocks.drug_concat LIKE '%" . implode("''", explode("'", $this->generic)) . "%'
-                                AND stock_bal > 0
-                                GROUP BY pharm_drug_stocks.dmdcomb, pharm_drug_stocks.dmdctr, pharm_drug_stocks.chrgcode, hdmhdrprice.retail_price, hdmhdrprice.acquisition_cost, dmselprice, pharm_drug_stocks.drug_concat, hcharge.chrgdesc, pharm_drug_stocks.loc_code, pharm_drug_stocks.dmdprdte
-                                ORDER BY pharm_drug_stocks.drug_concat");
+        // The browser filters the complete list, so retain every matching stock group.
+        $bindings = [$this->location_id];
+        $search = '';
+        if ((string) $this->generic !== '') {
+            $search = ' AND drug_concat LIKE ?';
+            $bindings[] = '%' . $this->generic . '%';
+        }
+
+        $stocks = DB::connection('hospital')->select("
+            ;WITH AvailableStock AS (
+                SELECT dmdcomb, dmdctr, drug_concat, chrgcode, loc_code, dmdprdte,
+                       SUM(stock_bal) AS stock_bal, MAX(id) AS id, MIN(exp_date) AS exp_date
+                FROM hospital.dbo.pharm_drug_stocks
+                WHERE loc_code = ? AND stock_bal > 0 AND drug_concat IS NOT NULL
+                    $search
+                GROUP BY dmdcomb, dmdctr, drug_concat, chrgcode, loc_code, dmdprdte
+            )
+            SELECT s.dmdcomb, s.dmdctr, s.drug_concat, c.chrgdesc, s.chrgcode,
+                   p.retail_price, p.dmselprice, s.loc_code, s.dmdprdte,
+                   s.stock_bal, s.id, s.exp_date, p.acquisition_cost
+            FROM AvailableStock s
+            INNER JOIN hcharge c ON c.chrgcode = s.chrgcode
+            INNER JOIN hdmhdrprice p ON p.dmdprdte = s.dmdprdte
+            ORDER BY s.drug_concat", $bindings);
 
 
         $summaries = DB::connection('hospital')->select("
@@ -432,7 +447,7 @@ class EncounterTransactionView extends Component
         $hospital = DB::connection('hospital');
         foreach ($keys as $docointkey) {
             $cnt += $hospital->update(
-                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = ? AND hpercode = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
+                "UPDATE hospital.dbo.hrxo SET pcchrgcod = ?, estatus = 'P' WHERE docointkey = " . \App\Support\HospitalKey::parameter($docointkey) . " AND hpercode = ? AND ((estatus = 'U' OR orderfrom = 'DRUMK' OR pchrgup = 0) AND pcchrgcod IS NULL)",
                 [$pcchrgcod, $docointkey, $this->hpercode]
             );
         }
@@ -456,7 +471,7 @@ class EncounterTransactionView extends Component
     private function perform_issue_order($bnb = null)
     {
         $keys = array_map(function ($key) { return trim((string) $key, "'\""); }, $this->selected_items);
-        $orders = DrugOrder::whereIn('docointkey', $keys)->orderBy('docointkey')->get();
+        $orders = DrugOrder::whereRaw(\App\Support\HospitalKey::orderPredicate($keys), array_values($keys))->orderBy('docointkey')->get();
         if ($orders->isEmpty() || $orders->count() !== count($keys) || $orders->contains(function ($order) { return (float) $order->qtyissued > 0 || $order->estatus === 'S'; })) {
             throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'Some selected orders are already issued or changed. Refresh the list.']);
         }
@@ -570,7 +585,7 @@ class EncounterTransactionView extends Component
                     $postedAt = now();
                     $cnt = DB::connection('hospital')->update(
                         "UPDATE hospital.dbo.hrxo SET estatus = 'S', qtyissued = ?, tx_type = ?, dodtepost = ?, dotmepost = ?, deptcode = ?
-                         WHERE docointkey = ? AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
+                         WHERE docointkey = " . \App\Support\HospitalKey::parameter($rxo->docointkey) . " AND (qtyissued IS NULL OR qtyissued = 0) AND estatus <> 'S' AND (estatus = 'P' OR orderfrom = 'DRUMK' OR pchrgup = 0)",
                         [$rxo->pchrgqty, $tag, $postedAt, $postedAt, (string) $this->deptcode, $rxo->docointkey]
                     );
                     if ($cnt !== 1) throw \Illuminate\Validation\ValidationException::withMessages(['transaction' => 'The order changed. Nothing was issued; refresh the orders.']);
@@ -896,7 +911,7 @@ class EncounterTransactionView extends Component
 
     private function perform_return_issued(DrugOrder $item)
     {
-        $item = DrugOrder::on('hospital')->where('docointkey', $item->docointkey)->lockForUpdate()->firstOrFail();
+        $item = DrugOrder::on('hospital')->whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($item->docointkey), [$item->docointkey])->lockForUpdate()->firstOrFail();
         $this->validate([
             'return_qty' => ['required', 'numeric', 'min:1', 'max:' . $item->qtyissued],
             'unit_price' => 'required',
@@ -934,7 +949,7 @@ class EncounterTransactionView extends Component
                 'pchrgup' => $item->pchrgup,
                 'loc_code' => $this->location_id,
             ], \App\Services\Pharmacy\UdddsTransactionMetadata::forReturn($item));
-            $issued_items = DrugStockIssue::on('hospital')->where('docointkey', $item->docointkey)->with('stock')->latest()->get();
+            $issued_items = DrugStockIssue::on('hospital')->whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($item->docointkey), [$item->docointkey])->with('stock')->latest()->get();
             $returns = app(\App\Services\Pharmacy\InventoryMutation::class)->planReturns($issued_items, $this->return_qty, $item, $this->location_id);
             $persistence = app(\App\Services\Pharmacy\ReturnPersistence::class);
             $receipt = $persistence->record($item, $returnFields);
@@ -1103,7 +1118,7 @@ class EncounterTransactionView extends Component
     {
         if (!$this->requireDispensingClaim([$this->selected_remarks])) return;
         $this->validate(['selected_remarks' => ['required'], 'new_remarks' => ['nullable', 'string', 'max:255']]);
-        $rxo = DrugOrder::find($this->selected_remarks);
+        $rxo = DrugOrder::whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($this->selected_remarks), [$this->selected_remarks])->first();
         $rxo->remarks = $this->new_remarks;
         $rxo->save();
         $this->alert('success', 'Remarks updated');
@@ -1113,7 +1128,7 @@ class EncounterTransactionView extends Component
     public function edit_remarks($docointkey)
     {
         $this->selected_remarks = $docointkey;
-        $rxo = DrugOrder::find($docointkey);
+        $rxo = DrugOrder::whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($docointkey), [$docointkey])->first();
         $this->new_remarks = $rxo ? trim((string) ($rxo->remarks ?? '')) : '';
         if ($this->new_remarks === '' && $rxo && $rxo->prescription_data_id) {
             $this->new_remarks = $this->remarksFromPrescription($rxo->prescription_data_id);
@@ -1169,7 +1184,7 @@ class EncounterTransactionView extends Component
 
         $result = app(UdddsService::class)->enrollSingleOrder($docointkey, $orderType, $startDate, $endDate, $intervalDays);
         if ($result['ok']) {
-            $order = DrugOrder::find($docointkey);
+            $order = DrugOrder::whereRaw('docointkey = ' . \App\Support\HospitalKey::parameter($docointkey), [$docointkey])->first();
             if ($order && $order->prescription_data_id) {
                 $this->applyPrescriptionRemarks($order->docointkey, $order->prescription_data_id, true);
             }
@@ -1199,6 +1214,10 @@ class EncounterTransactionView extends Component
 
     protected function fillEmptyRemarksFromPrescription($docointkey, $prescriptionDataId, $existing = null)
     {
+        // Avoid an UPDATE (and its triggers) when there is nothing to fill.
+        if (!$prescriptionDataId || trim((string) $existing) !== '') {
+            return;
+        }
         $this->applyPrescriptionRemarks($docointkey, $prescriptionDataId, false, $existing);
     }
 
@@ -1211,14 +1230,14 @@ class EncounterTransactionView extends Component
 
         if ($force) {
             DB::connection('hospital')->update(
-                'UPDATE hospital.dbo.hrxo SET remarks = ? WHERE docointkey = ?',
+                'UPDATE hospital.dbo.hrxo SET remarks = ? WHERE docointkey = ' . \App\Support\HospitalKey::parameter($docointkey),
                 [$remarks, $docointkey]
             );
             return;
         }
 
         DB::connection('hospital')->update(
-            'UPDATE hospital.dbo.hrxo SET remarks = ? WHERE docointkey = ? AND (remarks IS NULL OR LTRIM(RTRIM(remarks)) = \'\')',
+            'UPDATE hospital.dbo.hrxo SET remarks = ? WHERE docointkey = ' . \App\Support\HospitalKey::parameter($docointkey) . ' AND (remarks IS NULL OR LTRIM(RTRIM(remarks)) = \'\')',
             [$remarks, $docointkey]
         );
     }

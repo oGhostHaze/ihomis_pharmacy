@@ -81,6 +81,7 @@ class PatientsList extends Component
 
     public function select_patient($hpercode)
     {
+        $patientKey = \App\Support\HospitalKey::parameter($hpercode);
         $this->enc_list = DB::select("SELECT enctr.enccode, enctr.encstat, enctr.toecode, diag.diagtext, enctr.encdate, track.billstat, opd.opddtedis, er.erdtedis, adm.disdate
                                     FROM henctr enctr
                                     LEFT JOIN hopdlog opd ON enctr.enccode = opd.enccode
@@ -88,7 +89,7 @@ class PatientsList extends Component
                                     LEFT JOIN hadmlog adm ON enctr.enccode = adm.enccode
                                     LEFT JOIN hencdiag diag ON enctr.enccode = diag.enccode
                                     LEFT JOIN hactrack as track ON enctr.enccode = track.enccode
-                                    WHERE enctr.toecode <> 'WALKN' AND enctr.toecode <> '32' AND enctr.hpercode = ?
+                                    WHERE enctr.toecode <> 'WALKN' AND enctr.toecode <> '32' AND enctr.hpercode = $patientKey
                                     ORDER BY enctr.encdate DESC
                                 ", [$hpercode]);
 
